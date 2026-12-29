@@ -273,18 +273,18 @@ class JunkFinder(_Scanning):
             self.root_folder, all_files=True, skip_folders=skips, exclude=self.exclude, ignore_file=self.ignore_file,
             progress=self._progress if self._progress.enabled else None, verbose=False, **options)
         found = []
-        for stat in collector.file_stats:
-            name = stat["File Name"]
+        for record in collector.records:
+            name = record.name
             if want_junk and self._name_filter.name_ok(name):
                 kind = KIND_JUNK
-            elif want_zero and stat["File Size (Bytes)"] == 0 and name.lower() not in self.keep_empty_names:
+            elif want_zero and record.size == 0 and name.lower() not in self.keep_empty_names:
                 kind = KIND_ZERO
             else:
                 continue
-            found.append({**stat, "Kind": kind, "Path": os.path.join(stat["Source Folder"], name)})
+            found.append({**record.to_dict(), "Kind": kind, "Path": record.path})
         found.sort(key=lambda r: r["Path"])
         self.files = found
-        self._say(f"Checked {len(collector.file_stats)} files, found {len(found)} junk or empty file(s).")
+        self._say(f"Checked {collector.total_files} files, found {len(found)} junk or empty file(s).")
         return found
 
     @property
