@@ -80,6 +80,12 @@ class TestOrganizerPatterns(unittest.TestCase):
     def test_destination_joins_destination_folder(self):
         self.assertEqual(Organizer("type").destination(stat(), "out"), p("out", "Images", "photo.JPG"))
 
+    def test_source_of_roots_and_relative_folders(self):
+        """Same results as 1.7.0 for folders that have no plain last name."""
+        for folder, expected in (("C:\\", "_"), ("\\\\server\\share", "_"), ("a/b/..", "a"), ("a/./b/.", "b")):
+            self.assertEqual(Organizer("{source}").relative_path(stat(source=folder)),
+                             p(expected, "photo.JPG"), folder)
+
     def test_unknown_field_is_rejected(self):
         with self.assertRaises(ValueError):
             Organizer("{nonsense}/{type}")
