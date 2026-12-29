@@ -12,6 +12,11 @@ What is timed (seconds, best and median of the repeats):
     dupes_warm      DuplicateFinder again, hashes remembered
     move_dry_run    MediaGatherer(organize_by="type") preview, nothing moved
     compare         FileStatsCollector.compare of a scan with an identical one (no disk access)
+    file_stats      a scan plus the classic list of dictionaries
+and, for 1.8.0 and later:
+    stream          iter_files over every file
+    tree_full       compare_tree of an unchanged tree, full check
+    tree_quick      the same with quick=True
 
 Notes: the operating system caches directory listings and file contents, so after the first run the
 numbers are "warm file system" numbers. Compare runs on the same machine in the same state, and keep
@@ -33,6 +38,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import make_tree  # noqa: E402
+import Filing  # noqa: E402
 from Filing import FileStatsCollector, DuplicateFinder, MediaGatherer, __version__  # noqa: E402
 from Filing.cache import HashCache  # noqa: E402
 
@@ -73,6 +79,13 @@ def benchmark(root, repeat):
     older = FileStatsCollector(root, all_files=True, verbose=False)
     newer = FileStatsCollector(root, all_files=True, verbose=False)
     results["compare"] = timed(lambda: newer.compare(older), repeat)
+    results["file_stats"] = timed(lambda: FileStatsCollector(root, all_files=True, verbose=False).file_stats, repeat)
+    if hasattr(Filing, "compare_tree"):
+        results["stream"] = timed(lambda: sum(1 for _ in Filing.iter_files(root)), repeat)
+        time.sleep(2.1)  # folder dates are only trusted once they are 2 seconds old
+        before = Filing.snapshot_tree(root)
+        results["tree_full"] = timed(lambda: Filing.compare_tree(before), repeat)
+        results["tree_quick"] = timed(lambda: Filing.compare_tree(before, quick=True), repeat)
     return results, len(older.file_stats)
 
 
