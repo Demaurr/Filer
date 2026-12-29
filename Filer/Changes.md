@@ -1,6 +1,33 @@
 # Changes
 All the Noteable changes will be stated here.
 
+## Version 1.8.0 - unreleased
+
+### Added
+- **Exact file records:** `FileRecord` holds size and times as numbers (`size`, `mtime_ns`, `created_ns`) and makes formatted text only on request. `FileStatsCollector.records` gives them for a finished scan. They can be read like the older dictionaries.
+- **Streaming scans:** `iter_files()` yields records folder by folder while the scan runs; `iter_folders()` yields one `FolderListing` per folder.
+- **`list_folder(path)`** reads one folder without its sub-folders.
+- **`files_by_kind(root)`** sorts files of every type into groups in one pass over the disk: by kind, by any extensions you pass, or by your own groups.
+- **`snapshot_tree()` and `compare_tree()`** find new, modified, deleted and moved files since an earlier scan. The default is a full check. `quick=True` reads only folders whose date changed: about 11 times faster, but it misses files edited in place.
+- **`save_snapshot()` and `load_snapshot()`** keep a snapshot in a JSON file, so changes can be found after a restart. Damaged or foreign files are refused.
+- **`watch(path, callback)`** reports new, modified, deleted and moved files in a folder tree from a background thread. It can continue from a saved snapshot, and it survives an unplugged drive.
+- **`filer watch FOLDER`** prints those changes on the command line, for all file types or `--ext`. It only reports.
+- **`FileStatsCollector.query()` and `summary()`** filter and total a finished scan without reading the disk again.
+- **`max_files` and `max_depth`** (`--max-files`, `--max-depth`) limit a scan. Both are off by default. Going over `max_files` is an error, never a partial result.
+- **`FilerError`** and its family: `UnsafePathError`, `JournalError`, `NoJournalError`, `CacheError`, `SnapshotError`, `ScanLimitError`. Where an older type was raised before, the new one is also that type. `raise_errors=True` makes failed reports and moves raise instead of print.
+- `bench/run.py` also times streaming and tree checks; results for 1.7.1 and 1.8.0 are kept in `bench/`.
+- **Read errors as results:** what could not be read is returned as `ScanError` (`FolderListing.errors`, `on_error=`, `FileStatsCollector.scan_errors`), and `FolderListing.complete` tells whether a missing file is really missing.
+
+### Changed
+- Scans of 100,000 files are about a third faster and hold 2.4 times less memory; `file_stats` is made when first read, with the same content as before.
+
+### Deprecated
+- Printing a message when a report or move fails: from 2.0.0 `FilerError` is raised.
+- `generate_difference_file_csv()` without `output_path` replaces the older report: from 2.0.0 the older report is kept.
+
+### Fixed
+- One unreadable file no longer hides the other files in its folder.
+
 ## Version 1.7.1 - 2026-12-30
 
 ### Fixed
