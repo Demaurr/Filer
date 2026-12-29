@@ -1,6 +1,17 @@
 # Changes
 All the Noteable changes will be stated here.
 
+## Version 1.7.1 - 2026-12-30
+
+### Fixed
+- The `{source}` organise field now gives the folder name for records that hold Windows-style paths (backslashes) when Filer runs on Linux or macOS, for example records loaded from a snapshot made on Windows.
+- Tests: the symlink check now cleans up correctly on Linux.
+- CI: the tests are pinned to Ubuntu 24.04, and the "working tree unchanged" check also works on Windows runners.
+
+### Documentation
+- The readme and documentation no longer say that scans use several processes (they have not since 1.7.0, except for subclasses that override `process_files`).
+- The readme now covers `filer empty`, `filer junk`, ignore rules and scan comparison.
+
 ## Version 1.7.0 - 2026-11-11
 
 ### Added
