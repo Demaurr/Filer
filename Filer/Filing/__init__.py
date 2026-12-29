@@ -10,13 +10,15 @@ from .organizer import Organizer
 from .journal import MoveJournal, undo_moves
 from .cache import HashCache, HashStore
 from .ignore import IgnoreRules
-from .paths import ensure_inside, is_inside, UnsafePathError
+from .paths import ensure_inside, is_inside
+from .errors import FilerError, UnsafePathError, JournalError, NoJournalError, CacheError, SnapshotError, ScanLimitError
 from .cleanup import EmptyFolderFinder, JunkFinder, JUNK_PATTERNS
 from .progress import ConsoleProgress, ProgressReporter
 
 format_size = FileStatsCollector.format_size  # 2048 -> '2.00 KB'
 
 __all__ = [
+    "FilerError", "JournalError", "NoJournalError", "CacheError", "SnapshotError", "ScanLimitError",
     "IgnoreRules", "ensure_inside", "is_inside", "UnsafePathError", "EmptyFolderFinder", "JunkFinder", "JUNK_PATTERNS",
     "compare_snapshots", "Change", "HashStore", "parse_size", "parse_time", "format_size",
     "FileStatsCollector", "MediaGatherer", "Gatherer",
