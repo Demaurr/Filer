@@ -4,7 +4,10 @@ Filer is a Python package for scanning folders, reporting on the files in them, 
 
 ## Features
 
-- **Fast scanning:** folders are scanned in parallel, with skipped folders never entered.
+- **Fast scanning:** the folder tree is read in a single pass, and skipped or ignored folders are never entered.
+- **Ignore rules:** `.gitignore`-style patterns in `.filerignore` or `--exclude`.
+- **Clean-up:** list and remove empty folders (undoable), and report or move junk and zero-byte files.
+- **Compare scans:** see what is new, modified, moved or deleted between two sets of records, without reading the files.
 - **Statistics and reports:** file sizes, types, dates, size and folder distributions, as CSV or HTML. A difference report compares the current files with an earlier CSV and tags files as New, Modified, Same or Deleted.
 - **Filters:** keep only files within a size range, modified date range, or matching name (glob or regex), applied while scanning.
 - **Moving files:** gather media files (or files of any extension) from a folder tree into one destination, with automatic renaming on name clashes and batched moves to limit load.
@@ -22,13 +25,15 @@ Filer is a Python package for scanning folders, reporting on the files in them, 
 | `MediaGatherer` | `FileStatsCollector` plus moving media files to a destination, with dry run, undo and organising. |
 | `Gatherer` | Like `MediaGatherer`, but for any file extensions you choose. |
 | `DuplicateFinder` | Find and handle duplicate files. |
+| `EmptyFolderFinder`, `JunkFinder` | Find empty folders, junk files and zero-byte files. |
+| `compare_snapshots`, `IgnoreRules` | Compare two scans; test ignore rules. |
 | `FileFilter`, `Organizer` | The filter and organise rules behind the options above. |
 | `MoveJournal`, `undo_moves` | The undo journal. |
 | `ConsoleProgress`, `ProgressReporter` | Progress display and callback helper. |
 
 ## Installation
 
-Install from the folder that contains `setup.py` (see [documentation](Filer/documentation.md) for details). This also installs the `filer` command:
+Install from the folder that contains `pyproject.toml` (see [documentation](Filer/documentation.md) for details). This also installs the `filer` command:
 
 ```
 cd Filer
@@ -45,24 +50,23 @@ filer move D:\Downloads --organize-by type --dry-run     # preview
 filer move D:\Downloads --organize-by type               # asks before moving; add --yes to skip the question
 filer undo D:\Downloads                                  # changed your mind
 filer dupes D:\Photos --move                             # extra copies go to D:\Photos\Duplicates
+filer empty D:\Photos                                    # list empty folders; add --remove to remove them
+filer junk D:\Photos                                     # report junk files; add --move to set them aside
 ```
 
-Every command shows a progress bar, can print JSON (`--json`), and never changes files without asking (or `--yes`). See the [documentation](Filer/documentation.md) for all options.
+Every command shows progress, can print JSON (`--json`), and never moves or removes anything without asking (or `--yes`). See the [documentation](Filer/documentation.md) for all options.
 
 ### Gather files, with a preview and an undo
 
 ```python
 from Filing import MediaGatherer
 
-if __name__ == "__main__":
-    gatherer = MediaGatherer(r"D:\Downloads")
+gatherer = MediaGatherer(r"D:\Downloads")
 
-    gatherer.gather_media(dry_run=True)   # shows what would move; nothing is touched
-    gatherer.gather_media()               # moves the media files into D:\Downloads\media
-    gatherer.undo_last_move()             # changes your mind: everything goes back
+gatherer.gather_media(dry_run=True)   # shows what would move; nothing is touched
+gatherer.gather_media()               # moves the media files into D:\Downloads\media
+gatherer.undo_last_move()             # changes your mind: everything goes back
 ```
-
-Keep scripts under an `if __name__ == "__main__":` guard. Large folders are scanned with multiple processes, which Windows requires.
 
 ### Organise into subfolders
 

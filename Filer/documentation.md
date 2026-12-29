@@ -2,7 +2,7 @@
 
 Filer scans folders, reports on the files in them, and moves, organises and de-duplicates files **safely**: every move can be previewed first and undone afterwards, and nothing is ever deleted. It works as a Python library (`import Filing`) and as a command (`filer`). It needs Python 3.9 or newer and has no third-party dependencies.
 
-This document describes version 1.7.0.
+This document describes version 1.7.1.
 
 ## Contents
 
@@ -59,23 +59,22 @@ filer dupes D:\Photos --move                                # move the extra cop
 ```python
 from Filing import MediaGatherer, FileStatsCollector, DuplicateFinder
 
-if __name__ == "__main__":          # required on Windows (see Troubleshooting)
-    # 1. Statistics
-    stats = FileStatsCollector(r"D:\Photos", all_files=True)
-    stats.print_summary_stats()
-    stats.generate_file_stats_csv(r"D:\report.csv")
+# 1. Statistics
+stats = FileStatsCollector(r"D:\Photos", all_files=True)
+stats.print_summary_stats()
+stats.generate_file_stats_csv(r"D:\report.csv")
 
-    # 2. Move files: preview, do it, undo it
-    gatherer = MediaGatherer(r"D:\Downloads", organize_by="type")
-    plan = gatherer.gather_media(dry_run=True)    # {source: destination}, nothing touched
-    gatherer.gather_media()
-    gatherer.undo_last_move()
+# 2. Move files: preview, do it, undo it
+gatherer = MediaGatherer(r"D:\Downloads", organize_by="type")
+plan = gatherer.gather_media(dry_run=True)    # {source: destination}, nothing touched
+gatherer.gather_media()
+gatherer.undo_last_move()
 
-    # 3. Duplicates
-    finder = DuplicateFinder(r"D:\Photos")
-    finder.find()
-    finder.print_summary()
-    finder.move_duplicates(dry_run=True)
+# 3. Duplicates
+finder = DuplicateFinder(r"D:\Photos")
+finder.find()
+finder.print_summary()
+finder.move_duplicates(dry_run=True)
 ```
 
 ---
@@ -350,7 +349,7 @@ from Filing import (FileStatsCollector, MediaGatherer, Gatherer, DuplicateFinder
                     ConsoleProgress, ProgressReporter, __version__)
 ```
 
-All classes can scan many folders with several processes. **On Windows, run scripts under `if __name__ == "__main__":`.**
+Scans run in the calling process. The one exception is a subclass that overrides `process_files`: it may use worker processes, so on Windows such a script needs an `if __name__ == "__main__":` guard (see Troubleshooting).
 
 ### Options every class that scans accepts
 
@@ -608,14 +607,14 @@ MediaGatherer(root, progress=on_progress, verbose=False).gather_media()
 
 **The scan finds no files.** By default only media files are included. Add `all_files=True` / `--all-files`, or choose extensions with `--ext`. Also check `skip_folders` and any filters.
 
-**"An attempt has been made to start a new process before the current process has finished its bootstrapping phase" (Windows).** Scanning many folders uses several processes, and Windows requires scripts to protect their entry point:
+**"An attempt has been made to start a new process before the current process has finished its bootstrapping phase" (Windows).** This can only happen if your code subclasses `FileStatsCollector` (or a gatherer) and overrides `process_files`: such scans use worker processes for 32 or more folders, and Windows requires scripts to protect their entry point:
 
 ```python
 if __name__ == "__main__":
     ...your code...
 ```
 
-The `filer` command already does this.
+Normal scans and the `filer` command do not need it.
 
 **`move` says "this changes files; pass --yes".** The command has no terminal to ask you on (a script, a pipe, or a closed input). Add `--yes`, or use `--dry-run` to preview.
 
@@ -627,11 +626,11 @@ The `filer` command already does this.
 
 **`skip_folders` skips less than before 1.3.** Matching is now exact (names or paths), not substring. `.git` no longer skips `.github`. Use the exact folder name, or a path.
 
-**Does it work on Linux and macOS?** The code is cross-platform and the tests are run on Windows. Creation dates fall back to the inode change time where the system has no creation time.
+**Does it work on Linux and macOS?** Yes on Linux: CI runs the tests on Windows and Linux. macOS is not tested. Creation dates fall back to the inode change time where the system has no creation time.
 
 **Is anything sent over the network?** No. Filer only reads and moves local files, and has no dependencies.
 
-**Which Python versions?** 3.9 and newer (the syntax is checked against 3.9; the tests are run on the newest installed version).
+**Which Python versions?** 3.9 and newer. CI runs the tests on 3.9, 3.10, 3.11, 3.12 and 3.13.
 
 ---
 
