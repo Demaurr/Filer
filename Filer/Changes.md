@@ -4,7 +4,7 @@ All the Noteable changes will be stated here.
 ## Version 1.7.1 - 2026-12-30
 
 ### Fixed
-- The `{source}` organise field now gives the folder name for records that hold Windows-style paths (backslashes) when Filer runs on Linux or macOS, for example records loaded from a snapshot made on Windows.
+- The `{source}` organise field now gives the folder name for records that hold Windows-style paths (backslashes) when Filer runs on Linux or macOS, for example records loaded from a snapshot made on Windows. On Windows the results are the same as in 1.7.0.
 - Tests: the symlink check now cleans up correctly on Linux.
 - CI: the tests are pinned to Ubuntu 24.04, and the "working tree unchanged" check also works on Windows runners.
 

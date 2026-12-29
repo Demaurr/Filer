@@ -24,6 +24,7 @@ contains {name}, {filename} or {ext} it describes the whole path including the f
 """
 from __future__ import annotations
 
+import ntpath
 import os
 import re
 import string
@@ -92,6 +93,16 @@ def _safe_filename(name):
     return name
 
 
+def _folder_name(folder):
+    """
+    Name of the last folder in a path, for {source}. A path that starts like a Windows one (drive letter
+    or network share) is read with Windows rules on every system, so a snapshot made on Windows works on
+    Linux too. Any other path follows the rules of the system Filer is running on.
+    """
+    paths = ntpath if re.match(r"[A-Za-z]:|\\\\", folder) else os.path
+    return paths.basename(paths.normpath(folder))
+
+
 class Organizer:
     """
     Decides where a file goes below the destination folder.
@@ -144,7 +155,7 @@ class Organizer:
             "month": date_text[5:7],
             "day": date_text[8:10],
             "size": size_bucket(stat.get("File Size (Bytes)", 0)),
-            "source": re.split(r"[\\/]", str(stat.get("Source Folder", "")).rstrip("\\/"))[-1],
+            "source": _folder_name(stat.get("Source Folder", "")),
             "name": name,
             "filename": filename,
         }
