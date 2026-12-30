@@ -225,9 +225,12 @@ def build_parser():
     watcher.add_argument("--ext", action="append", metavar="EXT", help="only these extensions, e.g. --ext .pdf,.dwg")
     watcher.add_argument("--min-size", metavar="SIZE", help="smallest size to include, e.g. 10MB")
     watcher.add_argument("--interval", type=float, default=2.0, metavar="SECONDS",
-                         help="time between quick checks, which find new, moved and deleted files (default 2)")
+                         help="how often changes are collected and reported (default 2)")
     watcher.add_argument("--full-interval", type=float, default=60.0, metavar="SECONDS",
-                         help="time between full checks, which also find files edited in place (default 60)")
+                         help="time between full checks (default 60); on network and removable drives, and outside "
+                              "Windows, only these find files edited in place")
+    watcher.add_argument("--poll", action="store_true",
+                         help="look at the disk repeatedly instead of using Windows' change notifications")
     watcher.set_defaults(func=cmd_watch)
     return parser
 
@@ -696,7 +699,7 @@ def cmd_watch(args, progress):
         text = f"cannot read {error.path}: {error.message}" if isinstance(error, ScanError) else str(error)
         print(f"filer: warning: {text}", file=sys.stderr)
 
-    with watch(args.folder, changed, interval=args.interval, full_interval=args.full_interval, on_error=problem,
+    with watch(args.folder, changed, interval=args.interval, full_interval=args.full_interval, on_error=problem, poll=args.poll,
                extensions=_split_extensions(args.ext), skip_folders=(args.skip or []) + [JOURNAL_DIR_NAME],
                **options) as watcher:
         if not args.quiet:

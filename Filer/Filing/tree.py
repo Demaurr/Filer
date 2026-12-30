@@ -42,6 +42,9 @@ __all__ = ["TreeSnapshot", "TreeComparison", "snapshot_tree", "compare_tree", "s
 # systems store dates in steps of 2 seconds), so its date is not trusted by the next quick check.
 _SETTLE_NS = 2_000_000_000
 
+# What a check does with a folder it knows. Sub-folders are treated at least as thoroughly as their parent.
+KEEP, CHECK, READ = 0, 1, 2  # believe the snapshot; read it if its date changed; read it
+
 
 def _key(path):
     return os.path.normcase(os.path.normpath(path))
@@ -65,6 +68,7 @@ class TreeSnapshot:
         self.errors = []
         self._rules = ()
         self._folders = {}
+        self._followed = []  # junctions that were followed
 
     @property
     def complete(self):
@@ -145,8 +149,9 @@ def _folder_date(path, now):
     return mtime_ns if mtime_ns < now - _SETTLE_NS else None
 
 
-def _run(root, options, old, quick, detect_moves, progress, reread=()):
-    # reread: keys of folders that a quick check reads even if their date did not change
+def _run(root, options, old, quick, detect_moves, progress, reread=(), modes=None):
+    # For quick checks by watch(). reread: keys of folders to read in any case.
+    # modes: {folder key: KEEP, CHECK or READ, for it and everything below}; root is KEEP if not in it.
     root = os.fspath(root)
     options = dict(options)
     given = {name: options.pop(name, default) for name, default in
@@ -162,13 +167,18 @@ def _run(root, options, old, quick, detect_moves, progress, reread=()):
     changes, created, read, skipped, found = [], [], 0, 0, 0
 
     places = RealFolders(root)
-    stack = [] if scanner._skipped_path(root) else [(root, "", None, 0)]
+    if modes is None:
+        modes = {_key(root): CHECK}
+    stack = [] if scanner._skipped_path(root) else [(root, "", None, 0, KEEP if quick else READ)]
     while stack:
-        path, rel, real, depth = stack.pop()
+        path, rel, real, depth, mode = stack.pop()
         key = _key(path)
+        mode = max(mode, modes.get(key, KEEP))
         before = known.get(key)
-        date = _folder_date(path, time.time_ns())
-        if quick and key not in reread and before is not None and date is not None and date == before.mtime_ns:
+        # A folder without a date was changing or unreadable: read it again
+        same = mode != READ and key not in reread and before is not None and before.mtime_ns is not None
+        date = None if same and mode == KEEP else _folder_date(path, time.time_ns())
+        if same and (mode == KEEP or date == before.mtime_ns):
             skipped += 1
             new._folders[key] = folder = before
             found += len(before.files)
@@ -190,7 +200,9 @@ def _run(root, options, old, quick, detect_moves, progress, reread=()):
         scanner.check_count(found)
         prefix = rel + "/" if rel else ""
         chosen = places.select([(p, prefix + os.path.basename(p), p in folder.junctions) for p in folder.folders], real)
-        stack.extend((*child, depth + 1) for child in chosen)
+        stack.extend((*child, depth + 1, mode) for child in chosen)
+        if folder.junctions:
+            new._followed.extend(child for child, _, _ in chosen if child in folder.junctions)
         report(STAGE_SCAN, read + skipped, None)
     report(STAGE_SCAN, read + skipped, read + skipped)
 

@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,8 +15,11 @@ from datetime import datetime
 from unittest import mock
 
 from Filing.cli import main
+from Filing.notify import FolderEvents, can_notify
 from Filing.watch import Watcher
 from Filing import SnapshotError, compare_tree, load_snapshot, save_snapshot, snapshot_tree, watch
+
+WATCH = sys.modules["Filing.watch"]  # the module: "Filing.watch" in mock.patch finds the function on older Pythons
 
 
 class Base(unittest.TestCase):
@@ -94,6 +99,8 @@ class TestSnapshotFiles(Base):
 
 
 class TestWatch(Base):
+    poll = True  # the subclass below runs the same tests with Windows' notifications
+
     def setUp(self):
         super().setUp()
         self.changes, self.problems, self.woken = [], [], threading.Condition()
@@ -113,7 +120,7 @@ class TestWatch(Base):
             self.assertTrue(self.woken.wait_for(condition, timeout=20), (self.changes, self.problems))
 
     def watch(self, **options):
-        options = {"interval": 0.05, "full_interval": None, "on_error": self.problem, **options}
+        options = {"interval": 0.05, "full_interval": None, "on_error": self.problem, "poll": self.poll, **options}
         watcher = watch(self.root, self.changed, **options)
         self.addCleanup(watcher.stop)
         return watcher
@@ -219,6 +226,129 @@ class TestWatch(Base):
             watch(self.root, None)
         with self.assertRaises(FileNotFoundError):
             watch(self.root + "x", print)
+
+
+@unittest.skipUnless(os.name == "nt", "change notifications are used on Windows only")
+class TestNotifications(TestWatch):
+    poll = False
+
+    def setUp(self):
+        super().setUp()
+        if not can_notify(self.root):
+            self.skipTest("the temporary folder is not on a local drive")
+
+    def age(self, *folders):
+        for folder in folders:
+            os.utime(folder, (1_600_000_000, 1_600_000_000))
+
+    def test_edit_in_place_needs_no_full_check(self):
+        path = self.write("s/deep/a.txt")
+        watcher = self.watch()
+        self.assertTrue(watcher.notified)
+        with open(path, "ab") as f:
+            f.write(b"more")
+        self.wait_for(lambda: ("Modified", "a.txt") in self.changes)
+
+    def test_nothing_is_read_while_nothing_happens(self):
+        self.write("s/a.txt")
+        self.age(os.path.join(self.root, "s"), self.root)
+        time.sleep(0.2)
+        self.watch()
+        time.sleep(0.5)
+        with mock.patch.object(WATCH, "_run") as run:
+            time.sleep(0.5)
+            run.assert_not_called()
+
+    def test_only_the_changed_folder_is_read(self):
+        for n in range(30):
+            self.write(f"f{n}/a.txt")
+            self.age(os.path.join(self.root, f"f{n}"))
+        self.age(self.root)
+        results = []
+        with watch(self.root, results.append, interval=0.05, full_interval=None):
+            time.sleep(0.5)
+            self.write("f7/new.dwg")
+            deadline = time.monotonic() + 20
+            while not results and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual([c.path for c in results[0].changes], [os.path.join(self.root, "f7", "new.dwg")])
+        self.assertLess(results[0].folders_read, 4)
+
+    def test_folder_with_contents_moved_in_and_replaced(self):
+        for place in ("one", "two"):
+            os.makedirs(os.path.join(self.tmp, place, "deep"))
+            with open(os.path.join(self.tmp, place, "deep", place + ".txt"), "w") as f:
+                f.write(place)
+        self.watch()
+        inside = os.path.join(self.root, "in")
+        os.rename(os.path.join(self.tmp, "one"), inside)
+        self.wait_for(lambda: ("New", "one.txt") in self.changes)
+        os.rename(inside, os.path.join(self.tmp, "away"))
+        os.rename(os.path.join(self.tmp, "two"), inside)
+        self.wait_for(lambda: {("New", "two.txt"), ("Deleted", "one.txt")} <= set(self.changes))
+
+    def test_lost_events_are_made_up_for(self):
+        path = self.write("a.txt")
+        real = FolderEvents.read
+        lose = threading.Event()
+
+        def read(events):
+            found, lost = real(events)
+            if lose.is_set() and found:
+                lose.clear()
+                return [], True
+            return found, lost
+        with mock.patch.object(FolderEvents, "read", read):
+            self.watch()
+            time.sleep(0.3)
+            lose.set()
+            with open(path, "ab") as f:
+                f.write(b"more")
+            self.wait_for(lambda: ("Modified", "a.txt") in self.changes)
+
+    def test_many_files_at_once(self):
+        self.watch()
+        for n in range(3000):
+            self.write(f"d{n % 50}/file with a rather long name {n}.txt")
+        self.wait_for(lambda: len({c for c in self.changes if c[0] == "New"}) == 3000)
+
+    def test_behind_a_junction(self):
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        path = os.path.join(other, "b.txt")
+        with open(path, "w") as f:
+            f.write("b")
+        link = os.path.join(self.root, "link")
+        subprocess.run(["cmd", "/c", "mklink", "/J", link, other], check=True, capture_output=True)
+        self.addCleanup(os.rmdir, link)
+        watcher = self.watch()
+        time.sleep(0.5)
+        self.assertTrue(watcher.notified)
+        with open(path, "a") as f:
+            f.write("more")
+        self.wait_for(lambda: ("Modified", "b.txt") in self.changes)
+
+    def test_started_by_a_thread_that_ends(self):
+        path = self.write("a.txt")
+        starter = threading.Thread(target=self.watch)
+        starter.start()
+        starter.join()
+        time.sleep(0.5)
+        with open(path, "ab") as f:
+            f.write(b"more")
+        self.wait_for(lambda: ("Modified", "a.txt") in self.changes)
+
+    def test_no_handle_is_left(self):
+        self.watch().stop()
+        os.rename(self.tmp, self.tmp + "x")  # Windows refuses while anything below is open
+        os.rename(self.tmp + "x", self.tmp)
+
+    def test_drives_without_notifications_are_checked(self):
+        with mock.patch.object(WATCH, "can_notify", return_value=False):
+            watcher = self.watch()
+            self.assertFalse(watcher.notified)
+            self.write("new.txt")
+            self.wait_for(lambda: ("New", "new.txt") in self.changes)
 
 
 class TestCommand(Base):
