@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "Filer"
 dynamic = ["version", "readme"]
-description = "Scan, report on, move, organise and de-duplicate files safely: every move can be previewed and undone, and nothing is ever deleted."
+description = "Scan, watch, report on, move, organise and de-duplicate files of any type safely: every move can be previewed and undone, and nothing is ever deleted."
 license = "MIT"
 requires-python = ">=3.9"
 dependencies = []
 authors = [{ name = "Demaurr", email = "demaurr@example.com" }]
-keywords = ["files", "duplicates", "organize", "cleanup", "undo"]
+keywords = ["files", "duplicates", "organize", "cleanup", "undo", "scan", "snapshot", "watch"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -25,6 +25,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/demaurr/filer"
+Changelog = "https://github.com/demaurr/filer/blob/master/Filer/Changes.md"
 
 [project.scripts]
 filer = "Filing.cli:main"
@@ -35,4 +36,4 @@ packages = ["Filing"]
 [tool.setuptools.dynamic]
 # one source of truth for the version: Filing/__init__.py
 version = { attr = "Filing.__version__" }
-readme = { file = ["documentation.md"], content-type = "text/markdown" }
+readme = { file = ["docs/documentation.md"], content-type = "text/markdown" }

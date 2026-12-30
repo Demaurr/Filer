@@ -2,7 +2,7 @@
 
 Filer scans folders, reports on the files in them, and moves, organises and de-duplicates files **safely**: every move can be previewed first and undone afterwards, and nothing is ever deleted. It works as a Python library (`import Filing`) and as a command (`filer`). It needs Python 3.9 or newer and has no third-party dependencies.
 
-This document describes version 1.7.1.
+This document describes version 1.8.0.
 
 ## Contents
 
@@ -202,6 +202,8 @@ Progress is shown on stderr (one updating line in a terminal, one line per finis
 | `--min-size SIZE`, `--max-size SIZE` | Size limits, e.g. `10MB`. |
 | `--modified-after DATE`, `--modified-before DATE` | Time limits, e.g. `2026-01-31`. |
 | `--glob PATTERN`, `--regex PATTERN` | File name patterns. |
+| `--max-depth N` | Levels of sub-folders to go into; 0 is FOLDER only. Default: all. |
+| `--max-files N` | Stop with an error if more files than this match. Default: no limit. |
 | `--exclude PATTERN` | Leave out files/folders matching a `.gitignore`-style rule (see Ignore rules). Repeatable. |
 | `--ignore-file FILE`, `--no-ignore-file` | Read rules from FILE instead of `FOLDER/.filerignore`, or ignore that file. |
 
@@ -317,6 +319,24 @@ filer junk D:\Photos
 filer junk D:\Photos --kinds junk --pattern "*.bak" --move --dry-run
 filer junk D:\Photos --move --yes
 filer undo D:\Photos
+```
+
+### `filer watch FOLDER` — report changes as they happen
+
+Prints new, modified, moved and deleted files until you press Ctrl+C. It only reports; no file is ever changed. **All file types** are watched unless you use `--ext`.
+
+| Option | Meaning |
+|---|---|
+| `--ext EXT` | Only these extensions, e.g. `--ext .pdf,.dwg`. |
+| `--interval SECONDS` | How often changes are collected and reported (default 2). |
+| `--full-interval SECONDS` | Time between full checks (default 60). On network and removable drives, and outside Windows, only these find files edited in place. |
+| `--poll` | Check the folders repeatedly instead of using Windows' change notifications. |
+| `--min-size`, `--skip`, `--exclude`, `--max-depth` ... | Choose files, as for the other commands. |
+| `--json` | One JSON object per line: `tag`, `path`, and `old_path` for moved files. |
+
+```
+filer watch D:\Work --ext .pdf,.dwg
+filer watch D:\Work --json --quiet > changes.jsonl
 ```
 
 ### Exit codes
@@ -460,6 +480,101 @@ now.compare_with_csv(r"D:\snapshot.csv")        # compare with a CSV report; wri
 ```
 
 Records are the dicts in `file_stats` (or rows of a Filer CSV). Sizes may be numbers or text, so CSV rows and live records compare correctly. `compare=("size", "mtime")` chooses what counts as a change; records with `mtime_ns` on both sides are compared exactly. With `detect_moves=True`, a deleted and a new file with the same name, size and modification time (or the same `Hash` and size, if records carry one) are reported as one `Moved` file. A path listed twice on one side raises `ValueError`. Nothing touches the disk.
+
+**Scanning file by file (1.8.0)**
+
+```python
+from Filing import iter_files, iter_folders, list_folder, files_by_kind
+
+for record in iter_files(r"D:\Work", extensions=[".pdf", ".docx", ".dwg"], on_error=print):
+    print(record.path, record.size, record.mtime_ns)     # arrives while the scan is running
+
+listing = list_folder(r"D:\Work\Reports", root=r"D:\Work")    # this folder only
+listing.files, listing.folders, listing.errors, listing.complete
+
+# Sort files into groups in one pass over the disk
+files_by_kind(r"D:\Work")                                # every file: Images, Videos, Audio, Documents, Archives, Code, Other
+files_by_kind(r"D:\Work", [".pdf", ".dwg", "Images"])    # extensions and kinds, mixed as you like
+files_by_kind(r"D:\Work", {"Drawings": [".dwg", ".dxf"], "Reports": [".pdf", ".docx"]})   # your own groups
+```
+
+- Unlike `FileStatsCollector`, these include **all files** unless you pass `extensions=` or `kinds=`. They also accept `skip_folders`, `exclude`, `ignore_file` and the filters. They print nothing.
+- A `FileRecord` has `folder`, `name`, `size`, `mtime_ns`, `created_ns`, and the derived `path`, `extension`, `kind`, `modified`, `created`. `to_dict()` gives the classic dictionary, and `record["File Name"]` works too. `FileStatsCollector(...).records` gives the records of a finished scan.
+- Problems are `ScanError(folder, path, kind, message)`, where `kind` is `permission`, `missing` or `other`. Treat a file as deleted only if its folder's listing is `complete`.
+- Pass `root=` to `list_folder` when re-reading part of a bigger scan, so the same ignore rules apply.
+
+**Finding what changed (1.8.0)**
+
+```python
+from Filing import snapshot_tree, compare_tree
+
+before = snapshot_tree(r"D:\Work")              # every file; or extensions=[".pdf", ".dwg"]
+result = compare_tree(before)                 # full check
+for change in result.changes:                 # New, Modified, Deleted or Moved; unchanged files are not listed
+    print(change.tag, change.path)
+before = result.snapshot                      # start from here next time
+```
+
+| Check | Reads | Finds |
+|---|---|---|
+| `compare_tree(before)` | every folder | new, deleted, moved and edited files |
+| `compare_tree(before, quick=True)` | only folders whose date changed | new, deleted and moved files. **Files edited in place are missed** unless something else in their folder changed. |
+
+- An edit missed by a quick check is found by the next full check, so an app can check quickly often and fully now and then. `result.quick` says which kind was made; changed ignore rules force a full check.
+- Files in a folder that cannot be read are not reported as deleted. Their old records are kept and the problem is in `result.errors`. If the root folder is gone (an unplugged drive), `FileNotFoundError` is raised.
+- A renamed file is recognised by its size, modified time and creation time. On Linux, where a rename changes the time used as creation time, it is reported as Deleted and New; a move that keeps the name is recognised everywhere.
+- Files that new ignore rules leave out are reported as Deleted.
+- A snapshot remembers its scan options. `save_snapshot(before, "state.json")` stores it and `load_snapshot("state.json")` reads it back in a later run. Keep the file outside the scanned folder.
+
+**Watching a folder (1.8.0)**
+
+```python
+from Filing import watch
+
+def changed(result):                          # the same kind of result as compare_tree
+    for change in result.changes:
+        print(change.tag, change.path)
+
+with watch(r"D:\Work", changed, extensions=[".pdf", ".dwg"], on_error=print) as watcher:
+    watcher.join()                            # wait here (Ctrl+C ends it), or do other work and call stop()
+```
+
+- **Local Windows drives:** Windows reports what changed, and Filer reads only those folders, every `interval` seconds (2). An idle watch costs almost nothing. The full check every `full_interval` seconds (60) is a safety net; a larger value saves its work.
+- **Network and removable drives, Linux and macOS:** Filer makes a quick check every `interval` seconds and a full check every `full_interval` seconds. Files edited in place are found by the full check, or sooner in a folder where something just changed.
+- `watcher.notified` tells which of the two is in use, and `poll=True` always uses the second. While Windows reports changes, the folders above the watched one cannot be renamed and its drive cannot be ejected; `stop()` ends that.
+- The callback runs in a background thread. An app with a window must hand the result over to its main thread.
+- `snapshot=load_snapshot("state.json")` continues from an earlier run and first reports what changed since. Save `watcher.snapshot` after `stop()`.
+- `on_error` receives unreadable folders, an unplugged drive and errors in your callback. Without it, an error in the callback ends the watching.
+
+**Folder links**
+
+Every real folder is scanned once. A Windows junction that leads back into the scanned folder is left out, because its files are found under their own path. A junction to another place is followed; if several lead to the same place, one is used. Symbolic links to folders are not followed.
+
+**Picture types**
+
+The kind `Images` is `.jpg .jpeg .png .gif .bmp .tiff .tif .webp .svg .ico .heic .raw .jfif .avif .apng`. To choose for yourself, pass `extensions=[...]` or your own groups to `files_by_kind`. Two older lists are shorter and unchanged: the media files `FileStatsCollector` looks at by default, and the `{type}` folders of `filer move`, which put the last three types in `Other`.
+
+**Limits (1.8.0)**
+
+By default **every folder and sub-folder is scanned**. Two optional limits exist for all scans (`--max-depth` and `--max-files` for `stats`, `move`, `dupes` and `watch`):
+
+| Option | Meaning |
+|---|---|
+| `max_depth=N` | How many levels of sub-folders to go into: 0 is the folder itself, 1 adds its direct sub-folders. |
+| `max_files=N` | A safety stop. If more files than this match, `ScanLimitError` is raised; you never get part of the files without knowing. |
+
+**Using a finished scan (1.8.0)**
+
+```python
+scan = FileStatsCollector(r"D:\Work", all_files=True)
+scan.query(extensions=[".pdf"], min_size="1MB")       # list of FileRecords; the disk is not read again
+scan.query(lambda record: "draft" in record.name)
+scan.summary()                                        # totals, by_extension, by_kind, largest
+```
+
+**Errors (1.8.0)**
+
+`except FilerError` catches all of Filer's own errors: `UnsafePathError`, `JournalError`, `NoJournalError`, `CacheError`, `SnapshotError` and `ScanLimitError`. By default a report or move that fails still prints a message and returns. Pass `raise_errors=True` to `FileStatsCollector`, `MediaGatherer`, `Gatherer` or `DuplicateFinder` to get a `FilerError` instead; this becomes the default in 2.0.0. Single files that could not be moved are still listed in `failed_moves`.
 
 **Hash cache hook**
 
@@ -652,6 +767,11 @@ Package layout (`Filing/`):
 | `ignore.py` | `IgnoreRules` (`.filerignore`) |
 | `paths.py` | `ensure_inside`, `PathGuard`, `UnsafePathError` |
 | `cleanup.py` | `EmptyFolderFinder`, `JunkFinder` |
+| `scan.py` | the scan core: `FileRecord`, `iter_files`, `list_folder`, `files_by_kind` |
+| `tree.py` | `snapshot_tree`, `compare_tree`, saving and loading snapshots |
+| `watch.py` | `watch`, `Watcher` |
+| `notify.py` | Windows change notifications, used by `watch` |
+| `errors.py` | `FilerError` and its family |
 | `progress.py` | progress callback helpers |
 | `cli.py`, `__main__.py` | the `filer` command |
 
@@ -665,6 +785,6 @@ On PowerShell: `$env:PYTHONPATH = "Filer"` first. The original `tests_filestatse
 
 Speed measurements: `python Filer/bench/run.py --sizes 10000 100000 --repeat 3 --json result.json` builds reproducible test trees in a temporary folder, times scan, duplicate search (cold and warm), move preview and compare, and deletes the trees afterwards. `bench/make_tree.py` only fills folders that are empty or were made by itself.
 
-Contributions are welcome: open an issue or a pull request on the project's GitHub page. Changes between versions are listed in `Changes.md`.
+Contributions are welcome: open an issue or a pull request on the project's GitHub page. Changes between versions are listed in `Filer/Changes.md`.
 
 **License:** MIT.

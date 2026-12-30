@@ -6,14 +6,31 @@ To Record Which file is from Which Folder
 
 import os
 import csv
+from array import array
 from datetime import datetime
 from collections import Counter
 from multiprocessing import Pool
 import time
+import warnings
+from Filing.errors import FilerError, ScanLimitError
 from Filing.filters import FileFilter
 from Filing.compare import compare_snapshots
 from Filing.ignore import load_ignore_rules
 from Filing.progress import make_reporter, STAGE_SCAN, STAGE_READ
+from Filing.scan import (FileRecord, RealFolders, Scanner, split_skip_folders, _clean_extensions, _is_junction,
+                         _kind_extensions)
+
+
+def fail(owner, message, error):
+    """Report a failed operation: raise it (raise_errors=True), or print it as Filer always did."""
+    if getattr(owner, "raise_errors", False):
+        if isinstance(error, FilerError):
+            raise error
+        raise FilerError(message) from error
+    print(message)
+    warnings.warn("From Filer 2.0.0 this will raise FilerError instead of printing; "
+                  "pass raise_errors=True to get that now", DeprecationWarning, stacklevel=3)
+
 
 class FileStatsCollector:
     """
@@ -81,15 +98,24 @@ class FileStatsCollector:
             progress=None,
             verbose=True,
             exclude=None,
-            ignore_file=True
+            ignore_file=True,
+            max_files=None,
+            max_depth=None,
+            raise_errors=False
         ):
         # exclude: gitignore-style patterns (a list, or one string) for files and folders to leave out,
         #     e.g. ['*.tmp', 'build/'] (see Filing.ignore). Folders that match are never entered.
         # ignore_file: True (default) reads '<root_folder>/.filerignore' if it exists; a path reads that
         #     file instead (an error if it cannot be read); False/None reads none.
+        # max_depth: levels of sub-folders to go into (0: root only). Default None: all of them.
+        # max_files: safety stop; ScanLimitError if more files match. Default None: no limit.
+        # raise_errors: raise FilerError when an operation fails, instead of printing a message
+        #     (the default will become True in 2.0.0).
         # progress: function(stage, done, total) called while scanning (see Filing.progress).
         # verbose: set False to silence the informational messages printed while scanning.
         self.verbose = verbose
+        self.raise_errors = raise_errors
+        self.max_files, self.max_depth = max_files, max_depth
         self._progress = make_reporter(progress)
         # Filters (see Filing.filters.FileFilter) are applied during the scan, so files that do not
         # match are never stored. Sizes accept bytes or strings like '10MB'; times accept
@@ -112,10 +138,35 @@ class FileStatsCollector:
         self.media_extensions = media_extensions
         self.ignore_rules = load_ignore_rules(self.root_folder, exclude, ignore_file)
         start = time.perf_counter()
-        self.file_stats = self._gather_file_stats()
-        self._say(f"Gathered {len(self.file_stats)} file stats in {time.perf_counter() - start:.2f} seconds.")
-        self.file_types = [stat["File Type"] for stat in self.file_stats]
-        self.total_files = len(self.file_stats)
+        self.scan_errors = []  # ScanError for every folder or file that could not be read
+        if self._uses_default_scan():
+            try:
+                self._records = self._scan_tree()
+            except ScanLimitError:
+                raise
+            except Exception as e:
+                self._records = []
+                fail(self, f"Unexpected error occurred: {e}", e)
+            self.total_files = len(self._records)
+        else:
+            if max_files is not None or max_depth is not None:
+                raise ValueError("max_files and max_depth do not work with a subclass that replaces the scan")
+            self._file_stats = self._gather_file_stats()
+            self.total_files = len(self._file_stats)
+            self.file_types = [stat["File Type"] for stat in self._file_stats]
+        self._say(f"Gathered {self.total_files} file stats in {time.perf_counter() - start:.2f} seconds.")
+
+    # Defaults for the lazy properties below (also for objects made without __init__)
+    _records = None  # FileRecords, until file_stats is read
+    _packed = None  # the same values as columns, afterwards
+    _file_stats = None
+    _file_types = None
+
+    def _uses_default_scan(self):
+        """False when a subclass replaced a part of the scan; it then runs exactly as before 1.8.0."""
+        cls = type(self)
+        return (cls.process_files is FileStatsCollector.process_files
+                and cls._gather_file_stats is FileStatsCollector._gather_file_stats)
 
     def _say(self, message):
         """Print an informational message unless verbose is False."""
@@ -329,17 +380,8 @@ h2 {{
 
     @staticmethod
     def _split_skip_folders(skip_folders):
-        """Split skip entries into (set of folder names, set of absolute folder paths), normalised for comparison."""
-        names, paths = set(), set()
-        for skip in skip_folders or ():
-            skip = str(skip).strip()
-            if not skip:
-                continue
-            if os.sep in skip or (os.altsep and os.altsep in skip) or os.path.splitdrive(skip)[0]:
-                paths.add(os.path.normcase(os.path.abspath(skip)))
-            else:
-                names.add(os.path.normcase(skip))
-        return names, paths
+        """See Filing.scan.split_skip_folders."""
+        return split_skip_folders(skip_folders)
 
     @staticmethod
     def walk_with_scandir(root, skip_folders=None, ignore=None):
@@ -353,103 +395,160 @@ h2 {{
             that folder and everything below it.
         Matching ignores case on Windows. Empty entries are ignored.
         ignore: optional IgnoreRules; folders they ignore (judged by their path below root) are not entered.
+        A Windows junction that leads back into the tree is not followed, so no folder is yielded twice.
         """
         skip_names, skip_paths = FileStatsCollector._split_skip_folders(skip_folders)
-        stack = [root]
+
+        def skipped(path):
+            return bool(skip_paths) and os.path.normcase(os.path.abspath(path)) in skip_paths
+
+        if skipped(root):
+            return
+        places = RealFolders(root)
+        stack = [(root, "", None)]
         while stack:
-            folder = stack.pop()
-            if skip_names or skip_paths:
-                if folder != root and os.path.normcase(os.path.basename(folder)) in skip_names:
-                    continue
-                if skip_paths and os.path.normcase(os.path.abspath(folder)) in skip_paths:
-                    continue
+            folder, rel, real = stack.pop()
             yield folder
+            children = []
             try:
                 with os.scandir(folder) as it:
                     for entry in it:
                         if entry.is_dir(follow_symlinks=False):
-                            if ignore is not None and ignore.dir_ignored(
-                                    os.path.relpath(entry.path, root).replace(os.sep, "/")):
+                            child = rel + "/" + entry.name if rel else entry.name
+                            if (os.path.normcase(entry.name) in skip_names or skipped(entry.path)
+                                    or (ignore is not None and ignore.dir_ignored(child))):
                                 continue
-                            stack.append(entry.path)
+                            children.append((entry.path, child, _is_junction(entry)))
             except PermissionError:
                 pass
+            except OSError:  # e.g. a junction to a drive that is gone: reported when its files are read
+                if folder == root:
+                    raise
+            stack.extend(places.select(children, real))
 
     def _scan_tree(self):
         """
-        Walk the tree once and build the file records while listing each folder (one directory listing
-        per folder; nothing is listed twice and no worker processes are started). Gives the same
-        records, in the same order, as listing all folders first and then reading each of them.
+        Walk the tree once (see Filing.scan) and return compact FileRecords, in the same order as listing all
+        folders first and then reading each of them. What could not be read goes to self.scan_errors.
         """
         progress = self._progress
-        file_filter = self.file_filter if self.file_filter.active else None
-        all_files = self.all_files
-        extensions = tuple(ext.lower() for ext in self.media_extensions)
-        skip_names, skip_paths = self._split_skip_folders(self.skip_folders)
-        check_skips = bool(skip_names or skip_paths)
-        root = self.root_folder
-        format_size = self.format_size
-        format_timestamp = self.format_timestamp
         birth = self.get_creation_timestamp
-        file_stats = []
-        append = file_stats.append
-        rules = self.ignore_rules
-        stack = [(root, "")]  # (folder, its path below root with / separators; only kept when there are rules)
+        custom = {} if birth is _default_creation_timestamp else {
+            "created_ns": lambda info: round(birth(info) * 1e9)}  # a subclass chose another creation time
+        scanner = Scanner(None if self.all_files else tuple(ext.lower() for ext in self.media_extensions),
+                          self.skip_folders, self.ignore_rules, self.file_filter, max_files=self.max_files, max_depth=self.max_depth, **custom)
+        records = []
         folders = 0
         self._say("Gathering folders....")
-        while stack:
-            folder, rel = stack.pop()
-            if check_skips:
-                if folder != root and os.path.normcase(os.path.basename(folder)) in skip_names:
-                    continue
-                if skip_paths and os.path.normcase(os.path.abspath(folder)) in skip_paths:
-                    continue
+        for listing in scanner.walk(self.root_folder):
             folders += 1
             progress(STAGE_SCAN, folders, None)
-            try:
-                with os.scandir(folder) as entries:
-                    for entry in entries:
-                        if entry.is_dir(follow_symlinks=False):
-                            if rules is None:
-                                stack.append((entry.path, ""))
-                            else:
-                                child = rel + "/" + entry.name if rel else entry.name
-                                if not rules.dir_ignored(child):  # an ignored folder is never entered
-                                    stack.append((entry.path, child))
-                        elif entry.is_file():
-                            filename = entry.name
-                            lowered = filename.lower()
-                            if all_files or lowered.endswith(extensions):
-                                if file_filter is not None and not file_filter.name_ok(filename):
-                                    continue  # rejected by name: no stat call needed
-                                if rules is not None and rules.file_ignored(rel + "/" + filename if rel else filename):
-                                    continue
-                                info = entry.stat()
-                                size = info.st_size
-                                dot = lowered.rfind('.')  # same result as os.path.splitext(lowered)[1]
-                                extension = lowered[dot:] if dot > 0 and lowered[:dot].strip('.') else ''
-                                if file_filter is not None and not file_filter.stat_ok(size, info.st_mtime):
-                                    continue
-                                created = birth(info)
-                                modified = info.st_mtime
-                                modified_text = format_timestamp(modified)
-                                append({
-                                    'File Name': filename,
-                                    'File Type': extension,
-                                    'File Size (Bytes)': size,
-                                    'File Size (Human Readable)': format_size(size),
-                                    'Creation Date': modified_text if created == modified else format_timestamp(created),
-                                    'Modification Date': modified_text,
-                                    'Source Folder': folder
-                                })
-            except PermissionError:
-                pass  # a folder we may not list is skipped
-            except Exception as e:
-                print(f"Error gathering file stats in folder '{folder}': {e}")
+            records.extend(listing.files)
+            for error in listing.errors:
+                self.scan_errors.append(error)
+                if error.kind != "permission":  # a folder we may not list is skipped quietly
+                    print(f"Error gathering file stats in folder '{error.folder}': {error.message}")
         progress(STAGE_SCAN, folders, folders)
         progress(STAGE_READ, folders, folders)
         self._say(f"Total folders found: {folders}")
-        return file_stats
+        return records
+
+    def _to_dicts(self, records):
+        format_size, format_timestamp = self.format_size, self.format_timestamp
+        return [record.to_dict(format_size, format_timestamp) for record in records]
+
+    @property
+    def file_stats(self):
+        """The scanned files as a list of plain dicts. Made the first time it is read, then kept."""
+        if self._file_stats is None:
+            if self._records is None:
+                self._file_stats = self._to_dicts(self.records)
+            else:
+                # Keep the exact values as plain columns and free each record once its dict is made, so
+                # reading file_stats needs hardly more memory than it did when only dicts existed
+                records, self._records = self._records, None
+                self._packed = ([r.folder for r in records], [r.name for r in records], [r.size for r in records],
+                                array("q", [r.mtime_ns for r in records]), array("q", [r.created_ns for r in records]))
+                format_size, format_timestamp = self.format_size, self.format_timestamp
+                stats = []
+                records.reverse()
+                while records:
+                    stats.append(records.pop().to_dict(format_size, format_timestamp))
+                self._file_stats = stats
+        return self._file_stats
+
+    @file_stats.setter
+    def file_stats(self, value):
+        self._file_stats = value
+
+    @property
+    def records(self):
+        """
+        The scanned files as FileRecords (exact size and times as numbers): a tuple that reflects the scan,
+        even if file_stats was changed afterwards. Uses much less memory than file_stats.
+        If a subclass overrides process_files, times are only exact to the second.
+        """
+        if self._records is not None:
+            return tuple(self._records)
+        if self._packed is not None:
+            return tuple(map(FileRecord, *self._packed))
+        return tuple(FileRecord.from_dict(stat) for stat in self._file_stats or [])
+
+    def query(self, predicate=None, *, extensions=None, kinds=None, **filters):
+        """
+        Pick from the scanned files without reading the disk again. Returns a list of FileRecords.
+
+        predicate: function(FileRecord) -> True to include it.
+        extensions, kinds: e.g. ['.pdf', '.dwg'], ['Documents'] (with both, either may match).
+        filters: min_size, max_size, modified_after, modified_before, name_glob, name_regex.
+        Everything given must match.
+        """
+        file_filter = FileFilter(**filters)
+        endings = None
+        if extensions is not None or kinds is not None:
+            endings = (_clean_extensions(extensions or ())) + (_kind_extensions(kinds) if kinds is not None else ())
+        return [r for r in self.records
+                if (endings is None or r.name.lower().endswith(endings))
+                and (not file_filter.active or (file_filter.name_ok(r.name) and file_filter.stat_ok(r.size, r.mtime_ns / 1e9)))
+                and (predicate is None or predicate(r))]
+
+    def summary(self):
+        """
+        Totals of the scan as plain data (nothing is printed): total_files, total_folders (with files),
+        total_size, average_size, largest (path or None), and by_extension and by_kind, each
+        {name: {'files': n, 'size': bytes}} with the most files first.
+        """
+        records = self.records
+        total = sum(r.size for r in records)
+
+        def grouped(name_of):
+            groups = {}
+            for record in records:
+                group = groups.setdefault(name_of(record), {"files": 0, "size": 0})
+                group["files"] += 1
+                group["size"] += record.size
+            return dict(sorted(groups.items(), key=lambda item: (-item[1]["files"], item[0])))
+
+        return {
+            "total_files": len(records),
+            "total_folders": len({r.folder for r in records}),
+            "total_size": total,
+            "average_size": total / len(records) if records else 0,
+            "largest": max(records, key=lambda r: r.size).path if records else None,
+            "by_extension": grouped(lambda r: r.extension),
+            "by_kind": grouped(lambda r: r.kind),
+        }
+
+    @property
+    def file_types(self):
+        """The extension of every scanned file."""
+        if self._file_types is None:
+            self._file_types = [record.extension for record in self.records]
+        return self._file_types
+
+    @file_types.setter
+    def file_types(self, value):
+        self._file_types = value
 
     def _process_task(self, task):
         """process_files for one task; used by the process pool only when a subclass overrides process_files."""
@@ -467,7 +566,7 @@ h2 {{
 
         try:
             if type(self).process_files is FileStatsCollector.process_files:
-                return self._scan_tree()  # the normal case: one pass over the tree
+                return self._to_dicts(self._scan_tree())  # the normal case: one pass over the tree
             self._say(f"Gathering folders....")
             progress = self._progress
             folder_list = []
@@ -504,7 +603,7 @@ h2 {{
             self._say(len(folder_stats_lists))
         except Exception as e:
             file_stats = []
-            print(f"Unexpected error occurred: {e}")
+            fail(self, f"Unexpected error occurred: {e}", e)
             return file_stats
 
         return file_stats
@@ -521,7 +620,7 @@ h2 {{
                 writer.writeheader()
             print(f"\nEmpty File Stats CSV file generated: {csv_file_path}")
         except Exception as e:
-            print(f"Error generating empty file stats CSV: {e}")
+            fail(self, f"Error generating empty file stats CSV: {e}", e)
     
     @staticmethod
     def get_file_stats(file_path):
@@ -654,7 +753,7 @@ h2 {{
                 html_file.write(html_content)
             print(f"\nHTML report generated: {html_file_path}")
         except Exception as e:
-            print(f"Error generating HTML report: {e}")
+            fail(self, f"Error generating HTML report: {e}", e)
 
     def generate_file_stats_csv(
             self, 
@@ -709,7 +808,7 @@ h2 {{
 
             print(f"\nFile Stats CSV file generated: {csv_file_path}")
         except Exception as e:
-            print(f"Error generating file stats CSV: {e}")
+            fail(self, f"Error generating file stats CSV: {e}", e)
 
     def generate_difference_file_csv(self, csv_path, output_path=None, only_diff=False, sort_by="File Name"):
         """
@@ -729,6 +828,10 @@ h2 {{
             print(f"N0 Previous record FOUND at {csv_path}. Generating a new CSV file.")
             self.generate_file_stats_csv(csv_path)
             return
+
+        if output_path is None:
+            warnings.warn(f"{csv_path} is about to be replaced by the comparison. Pass output_path to keep it; "
+                          "from Filer 2.0.0 it will never be replaced", DeprecationWarning, stacklevel=2)
 
         try:
             existing_files = self.get_existing_csvdata(csv_path)
@@ -751,7 +854,7 @@ h2 {{
             print(f"\nDifference CSV file generated: {difference_csv_path}")
 
         except Exception as e:
-            print(f"Error generating difference CSV: {e}")
+            fail(self, f"Error generating difference CSV: {e}", e)
 
     def _compare_file_stats(self, existing_files, only_diff=False):
         """
@@ -962,7 +1065,7 @@ h2 {{
                 html_file.write(html_content)
             print(f"\nSummary HTML report generated: {html_file_path}")
         except Exception as e:
-            print(f"Error generating Summary HTML report: {e}")
+            fail(self, f"Error generating Summary HTML report: {e}", e)
 
 
 
@@ -983,7 +1086,7 @@ h2 {{
             total_folders = len(self.unique_folders)
             return total_files, total_folders, total_size, avg_size, most_occurring_file_type
         except Exception as e:
-            print(f"An Exception Occurred {e} in get_summary_stats")
+            fail(self, f"An Exception Occurred {e} in get_summary_stats", e)
 
 
     def print_summary_stats(self):
@@ -1005,7 +1108,10 @@ Most Occurring File Type: {most_occurred}
 """
             print(summary_stats)
         except Exception as e:
-            print(f"Error printing summary stats: {e}")
+            fail(self, f"Error printing summary stats: {e}", e)
+
+_default_creation_timestamp = FileStatsCollector.get_creation_timestamp
+
 
 def _scan_task(task):
     """Process-pool worker: scan one folder. task = (folder, all_files, extensions, format_size, file_filter)."""

@@ -16,11 +16,9 @@ from __future__ import annotations
 import os
 import re
 
+from Filing.errors import UnsafePathError
+
 __all__ = ["UnsafePathError", "PathGuard", "ensure_inside", "is_inside", "check_path_syntax"]
-
-
-class UnsafePathError(ValueError):
-    """A path is not allowed: it leaves the permitted folders or has a form that is not safe to use."""
 
 
 _DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$",
