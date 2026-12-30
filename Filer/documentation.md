@@ -328,8 +328,9 @@ Prints new, modified, moved and deleted files until you press Ctrl+C. It only re
 | Option | Meaning |
 |---|---|
 | `--ext EXT` | Only these extensions, e.g. `--ext .pdf,.dwg`. |
-| `--interval SECONDS` | Time between quick checks, which find new, moved and deleted files (default 2). |
-| `--full-interval SECONDS` | Time between full checks, which also find files edited in place (default 60). |
+| `--interval SECONDS` | How often changes are collected and reported (default 2). |
+| `--full-interval SECONDS` | Time between full checks (default 60). On network and removable drives, and outside Windows, only these find files edited in place. |
+| `--poll` | Check the folders repeatedly instead of using Windows' change notifications. |
 | `--min-size`, `--skip`, `--exclude`, `--max-depth` ... | Choose files, as for the other commands. |
 | `--json` | One JSON object per line: `tag`, `path`, and `old_path` for moved files. |
 
@@ -538,10 +539,20 @@ with watch(r"D:\Work", changed, extensions=[".pdf", ".dwg"], on_error=print) as 
     watcher.join()                            # wait here (Ctrl+C ends it), or do other work and call stop()
 ```
 
-- It makes a quick check every `interval` seconds (2) and a full check every `full_interval` seconds (60). Files edited in place are found by the full check, or sooner in a folder where something just changed.
+- **Local Windows drives:** Windows reports what changed, and Filer reads only those folders, every `interval` seconds (2). An idle watch costs almost nothing. The full check every `full_interval` seconds (60) is a safety net; a larger value saves its work.
+- **Network and removable drives, Linux and macOS:** Filer makes a quick check every `interval` seconds and a full check every `full_interval` seconds. Files edited in place are found by the full check, or sooner in a folder where something just changed.
+- `watcher.notified` tells which of the two is in use, and `poll=True` always uses the second. While Windows reports changes, the folders above the watched one cannot be renamed and its drive cannot be ejected; `stop()` ends that.
 - The callback runs in a background thread. An app with a window must hand the result over to its main thread.
 - `snapshot=load_snapshot("state.json")` continues from an earlier run and first reports what changed since. Save `watcher.snapshot` after `stop()`.
 - `on_error` receives unreadable folders, an unplugged drive and errors in your callback. Without it, an error in the callback ends the watching.
+
+**Folder links**
+
+Every real folder is scanned once. A Windows junction that leads back into the scanned folder is left out, because its files are found under their own path. A junction to another place is followed; if several lead to the same place, one is used. Symbolic links to folders are not followed.
+
+**Picture types**
+
+The kind `Images` is `.jpg .jpeg .png .gif .bmp .tiff .tif .webp .svg .ico .heic .raw .jfif .avif .apng`. To choose for yourself, pass `extensions=[...]` or your own groups to `files_by_kind`. Two older lists are shorter and unchanged: the media files `FileStatsCollector` looks at by default, and the `{type}` folders of `filer move`, which put the last three types in `Other`.
 
 **Limits (1.8.0)**
 
@@ -759,6 +770,7 @@ Package layout (`Filing/`):
 | `scan.py` | the scan core: `FileRecord`, `iter_files`, `list_folder`, `files_by_kind` |
 | `tree.py` | `snapshot_tree`, `compare_tree`, saving and loading snapshots |
 | `watch.py` | `watch`, `Watcher` |
+| `notify.py` | Windows change notifications, used by `watch` |
 | `errors.py` | `FilerError` and its family |
 | `progress.py` | progress callback helpers |
 | `cli.py`, `__main__.py` | the `filer` command |
