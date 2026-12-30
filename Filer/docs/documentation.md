@@ -785,6 +785,6 @@ On PowerShell: `$env:PYTHONPATH = "Filer"` first. The original `tests_filestatse
 
 Speed measurements: `python Filer/bench/run.py --sizes 10000 100000 --repeat 3 --json result.json` builds reproducible test trees in a temporary folder, times scan, duplicate search (cold and warm), move preview and compare, and deletes the trees afterwards. `bench/make_tree.py` only fills folders that are empty or were made by itself.
 
-Contributions are welcome: open an issue or a pull request on the project's GitHub page. Changes between versions are listed in `Changes.md`.
+Contributions are welcome: open an issue or a pull request on the project's GitHub page. Changes between versions are listed in `Filer/Changes.md`.
 
 **License:** MIT.

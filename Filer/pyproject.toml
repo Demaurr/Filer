@@ -36,4 +36,4 @@ packages = ["Filing"]
 [tool.setuptools.dynamic]
 # one source of truth for the version: Filing/__init__.py
 version = { attr = "Filing.__version__" }
-readme = { file = ["documentation.md"], content-type = "text/markdown" }
+readme = { file = ["docs/documentation.md"], content-type = "text/markdown" }
