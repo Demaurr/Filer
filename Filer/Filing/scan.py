@@ -32,7 +32,10 @@ from Filing.progress import make_reporter, STAGE_SCAN
 
 __all__ = ["FileRecord", "FolderListing", "ScanError", "iter_folders", "iter_files", "list_folder", "files_by_kind"]
 
-KINDS = tuple(CATEGORIES) + ("Other",)
+# The kinds know more picture types than the {type} folders of Organizer, which stay as they were in 1.7 so that
+# files are not suddenly put in another folder
+_EXTENSIONS_BY_KIND = {**CATEGORIES, "Images": CATEGORIES["Images"] | {".jfif", ".avif", ".apng"}}
+KINDS = tuple(_EXTENSIONS_BY_KIND) + ("Other",)
 
 
 def format_size(size):
@@ -86,7 +89,8 @@ class FileRecord(Mapping):
 
     @property
     def kind(self):
-        return categorize(self.extension)
+        extension = self.extension
+        return "Images" if extension in _EXTENSIONS_BY_KIND["Images"] else categorize(extension)
 
     @property
     def modified(self):
@@ -416,9 +420,9 @@ def _clean_extensions(extensions):
 def _kind_extensions(kinds):
     result = []
     for kind in (kinds,) if isinstance(kinds, str) else kinds:
-        if kind not in CATEGORIES:
-            raise ValueError(f"Unknown kind {kind!r}; use {sorted(CATEGORIES)}, or extensions=[...]")
-        result.extend(sorted(CATEGORIES[kind]))
+        if kind not in _EXTENSIONS_BY_KIND:
+            raise ValueError(f"Unknown kind {kind!r}; use {sorted(_EXTENSIONS_BY_KIND)}, or extensions=[...]")
+        result.extend(sorted(_EXTENSIONS_BY_KIND[kind]))
     return tuple(result)
 
 

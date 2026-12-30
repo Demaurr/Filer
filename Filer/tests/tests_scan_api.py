@@ -294,5 +294,18 @@ class TestCollectorCompatibility(Base):
             self.assertEqual(copy.file_stats[0]["File Name"], "a.mp3")
 
 
+class NewPictureTypes(unittest.TestCase):
+    def test_kinds_know_them_but_organising_stays_as_in_1_7(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("a.jfif", "b.AVIF", "c.apng", "d.jpg", "e.dwg"):
+                open(os.path.join(root, name), "w").close()
+            groups = files_by_kind(root)
+            self.assertEqual((len(groups["Images"]), [r.name for r in groups["Other"]]), (4, ["e.dwg"]))
+            records = list(iter_files(root, kinds="Images"))
+            self.assertEqual((len(records), {r.kind for r in records}), (4, {"Images"}))
+            places = {r.name: os.path.dirname(Organizer("type").relative_path(r)) for r in records}
+            self.assertEqual(places, {"a.jfif": "Other", "b.AVIF": "Other", "c.apng": "Other", "d.jpg": "Images"})
+
+
 if __name__ == "__main__":
     unittest.main()
