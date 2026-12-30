@@ -2,7 +2,7 @@ import os
 import shutil
 import csv
 from datetime import datetime
-from Filing.filestatser import FileStatsCollector
+from Filing.filestatser import FileStatsCollector, fail
 from Filing.journal import MoveJournal, JOURNAL_DIR_NAME, undo_moves
 from Filing.mover import plan_moves, execute_moves, unique_destination, remove_number_suffix
 from Filing.organizer import make_organizer
@@ -172,7 +172,7 @@ class MediaGatherer(FileStatsCollector):
 
             self._say(f"Total Files Moved: {len(moved)}")
         except Exception as e:
-            print(f"Error moving files to destination folder: {e}")
+            fail(self, f"Error moving files to destination folder: {e}", e)
 
     def _get_journal(self):
         """The journal of the current gather run (created on first use), or None if journaling is off."""
@@ -295,7 +295,7 @@ class MediaGatherer(FileStatsCollector):
                 self.show_moved_stats()
             return dict(self.moved_files)
         except Exception as e:
-            print(f"Error gathering media: {e}")
+            fail(self, f"Error gathering media: {e}", e)
 
     def _batch_move_files(self, files_to_move, destination_folder, batch_size=100, delay=0.1):
         """
@@ -317,7 +317,7 @@ class MediaGatherer(FileStatsCollector):
                 if delay:
                     sleep(delay)
         except Exception as e:
-            print(f"An Exception Occurred while Batch Moving {e}")
+            fail(self, f"An Exception Occurred while Batch Moving {e}", e)
         finally:
             self._move_offset, self._move_total = 0, None
 
@@ -334,7 +334,7 @@ class MediaGatherer(FileStatsCollector):
             print(f"Total Moved Files: {total_files}")
             print(f"Total Size of Moved Files: {total_size} bytes ({self.format_size(total_size)})")
         except Exception as e:
-            print(f"Error displaying stats in Media Gatherer: {e}")
+            fail(self, f"Error displaying stats in Media Gatherer: {e}", e)
     
     def generate_moved_stats_csv(self, csv_path=None):
         """
@@ -371,7 +371,7 @@ class MediaGatherer(FileStatsCollector):
 
             print(f"\nStats CSV For Moved file generated: {csv_file_path}")
         except Exception as e:
-            print(f"Error generating stats CSV: {e}")
+            fail(self, f"Error generating stats CSV: {e}", e)
 
 class Gatherer(MediaGatherer):
     """
@@ -473,7 +473,7 @@ class Gatherer(MediaGatherer):
                 dry_run=dry_run
                 )
         except Exception as e:
-            print(f"Error gathering media with custom extensions: {e}")
+            fail(self, f"Error gathering media with custom extensions: {e}", e)
 
 # if __name__ == "__main__":
 #     root_folder = r"Filer\Filing\tests\have_no_files"

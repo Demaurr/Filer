@@ -28,7 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from Filing.cache import HashCache, HashStore
-from Filing.filestatser import FileStatsCollector
+from Filing.errors import CacheError
+from Filing.filestatser import FileStatsCollector, fail
 from Filing.filters import parse_size
 from Filing.journal import MoveJournal, JOURNAL_DIR_NAME, undo_moves
 from Filing.mover import plan_moves, execute_moves
@@ -98,13 +99,15 @@ class DuplicateFinder:
             Digests from a store are trusted for finding; linking still compares files byte for byte.
         progress: function(stage, done, total) called while scanning, hashing, moving and linking (see Filing.progress).
         verbose (bool): Set False to silence informational messages (reports such as print_summary still print).
-        filter_options: max_size, modified_after, modified_before, name_glob, name_regex (see FileStatsCollector).
+        raise_errors (bool): raise FilerError when a report cannot be written, instead of printing.
+        filter_options: max_files, max_depth, max_size, modified_after, modified_before, name_glob, name_regex (see FileStatsCollector).
     """
 
     def __init__(self, root_folder, destination_folder=None, skip_folders=None, min_size=1,
                  file_stats=None, journal=True, journal_dir=None, max_workers=None,
-                 use_cache=True, cache_dir=None, progress=None, verbose=True, cache=None, **filter_options):
+                 use_cache=True, cache_dir=None, progress=None, verbose=True, cache=None, raise_errors=False, **filter_options):
         self.verbose = verbose
+        self.raise_errors = raise_errors
         self._progress = make_reporter(progress)
         self.root_folder = root_folder
         self.destination_folder = destination_folder or os.path.join(root_folder, "Duplicates")
@@ -137,11 +140,29 @@ class DuplicateFinder:
                 skips.append(journal_dir)
             if cache_dir:
                 skips.append(cache_dir)
-            file_stats = FileStatsCollector(
+            self._scan = FileStatsCollector(
                 root_folder, all_files=True, skip_folders=skips, min_size=self.min_size,
-                progress=self._progress, verbose=verbose, **filter_options
-            ).file_stats
-        self._file_stats = file_stats
+                progress=self._progress, verbose=verbose, raise_errors=raise_errors, **filter_options
+            )
+        else:
+            self._given_stats = file_stats
+
+    _scan = None  # our own scan; its dicts are only made if someone asks for them
+    _given_stats = None
+
+    @property
+    def _file_stats(self):
+        return self._given_stats if self._scan is None else self._scan.file_stats
+
+    @_file_stats.setter
+    def _file_stats(self, value):
+        self._given_stats, self._scan = value, None
+
+    def _entries(self):
+        """List of (size, path) for every file, without making dicts."""
+        if self._scan is not None:
+            return [(r.size, r.path) for r in self._scan.records]
+        return [(s["File Size (Bytes)"], os.path.join(s["Source Folder"], s["File Name"])) for s in self._given_stats]
 
     # ---- finding -------------------------------------------------------------------------
 
@@ -154,10 +175,10 @@ class DuplicateFinder:
         self.cache_hits = self._cache_misses = 0
         started = time.perf_counter()
         by_size = defaultdict(list)
-        for stat in self._file_stats:
-            size = stat["File Size (Bytes)"]
+        entries = self._entries()
+        for size, path in entries:
             if size >= self.min_size:
-                by_size[(size,)].append(os.path.join(stat["Source Folder"], stat["File Name"]))
+                by_size[(size,)].append(path)
         candidates = {key: paths for key, paths in by_size.items() if len(paths) > 1}
 
         # Stage 2: first/last 64 KB. Files up to 128 KB are covered completely, so they are final.
@@ -167,7 +188,7 @@ class DuplicateFinder:
 
         # Stage 3: whole-file hash, only for what is left.
         final.update(self._refine(needs_full, _full_hash, "f"))
-        self._save_cache()
+        self._save_cache(path for _, path in entries)
 
         self.groups = sorted(
             (DuplicateGroup(size=key[0], digest=key[-1], files=sorted(paths)) for key, paths in final.items()),
@@ -175,7 +196,7 @@ class DuplicateFinder:
         )
         self._found_at = time.time()
         cache_note = f" ({self.cache_hits} hash(es) reused from cache)" if self._cache is not None else ""
-        self._say(f"Checked {len(self._file_stats)} files, found {self.duplicate_count} duplicate file(s) "
+        self._say(f"Checked {len(entries)} files, found {self.duplicate_count} duplicate file(s) "
               f"in {len(self.groups)} group(s) in {time.perf_counter() - started:.2f} seconds{cache_note}.")
         return self.groups
 
@@ -208,11 +229,11 @@ class DuplicateFinder:
             self.errors.append((path, f"hash cache store failed: {e}"))
         return digest
 
-    def _save_cache(self):
+    def _save_cache(self, paths):
         if self._cache is None:
             return
         try:
-            self._cache.prune(os.path.join(s["Source Folder"], s["File Name"]) for s in self._file_stats)
+            self._cache.prune(paths)
             self._cache.save()
         except Exception as e:
             self.errors.append((getattr(self._cache, "path", None) or "hash cache", f"could not save hash cache: {e}"))
@@ -244,7 +265,7 @@ class DuplicateFinder:
         """
         if not self._own_cache:
             if not force:
-                raise ValueError("this cache was supplied by the caller; use clear_cache(force=True) to clear it")
+                raise CacheError("this cache was supplied by the caller; use clear_cache(force=True) to clear it")
             self._cache.clear()
         elif self._cache is not None:
             self._cache.clear()
@@ -334,7 +355,7 @@ class DuplicateFinder:
                                          group.digest, "Keep" if path == keeper else "Duplicate"])
             print(f"\nDuplicates CSV file generated: {csv_path}")
         except Exception as e:
-            print(f"Error generating duplicates CSV: {e}")
+            fail(self, f"Error generating duplicates CSV: {e}", e)
 
     # ---- actions -------------------------------------------------------------------------
 

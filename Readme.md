@@ -5,6 +5,8 @@ Filer is a Python package for scanning folders, reporting on the files in them, 
 ## Features
 
 - **Fast scanning:** the folder tree is read in a single pass, and skipped or ignored folders are never entered.
+- **Results while scanning:** `iter_files()` yields exact file records folder by folder, without holding the whole list in memory.
+- **Find and watch changes:** `compare_tree()` tells what changed since an earlier scan, and `watch()` reports changes as they happen.
 - **Ignore rules:** `.gitignore`-style patterns in `.filerignore` or `--exclude`.
 - **Clean-up:** list and remove empty folders (undoable), and report or move junk and zero-byte files.
 - **Compare scans:** see what is new, modified, moved or deleted between two sets of records, without reading the files.
@@ -52,6 +54,7 @@ filer undo D:\Downloads                                  # changed your mind
 filer dupes D:\Photos --move                             # extra copies go to D:\Photos\Duplicates
 filer empty D:\Photos                                    # list empty folders; add --remove to remove them
 filer junk D:\Photos                                     # report junk files; add --move to set them aside
+filer watch D:\Work --ext .pdf,.dwg                      # report changes until Ctrl+C
 ```
 
 Every command shows progress, can print JSON (`--json`), and never moves or removes anything without asking (or `--yes`). See the [documentation](Filer/documentation.md) for all options.

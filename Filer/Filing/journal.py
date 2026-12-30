@@ -12,6 +12,7 @@ import re
 import shutil
 from datetime import datetime, timedelta
 
+from Filing.errors import JournalError, NoJournalError
 from Filing.paths import PathGuard, UnsafePathError
 
 JOURNAL_DIR_NAME = ".filer_journal"
@@ -138,14 +139,14 @@ def undo_moves(journal=None, root_folder=None, journal_dir=None, dry_run=False, 
     if journal is None:
         if journal_dir is None:
             if root_folder is None:
-                raise ValueError("Give a journal path, a journal_dir or a root_folder")
+                raise JournalError("Give a journal path, a journal_dir or a root_folder")
             journal_dir = os.path.join(os.path.abspath(root_folder), JOURNAL_DIR_NAME)
         journal = find_latest_journal(journal_dir)
         if journal is None:
-            raise FileNotFoundError(f"No journal to undo in '{journal_dir}'")
+            raise NoJournalError(f"No journal to undo in '{journal_dir}'")
     data = load_journal(journal)
     if not isinstance(data, dict) or not isinstance(data.get("moves", []), list):
-        raise ValueError(f"'{journal}' is not a Filer journal")
+        raise JournalError(f"'{journal}' is not a Filer journal")
 
     if allowed_roots is None:
         anchor = root_folder if root_folder is not None else data.get("root")

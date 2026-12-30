@@ -5,6 +5,7 @@ Command-line interface:  filer <command> FOLDER [options]   (or: python -m Filin
     filer move FOLDER             gather / organise files (with --dry-run to preview)
     filer undo FOLDER             undo the last move
     filer dupes FOLDER            find duplicate files (and move or link the extra copies)
+    filer watch FOLDER            report changes as they happen (changes nothing itself)
 
 Exit codes: 0 success, 1 error (or a move/undo that was only partly done), 2 bad usage, 130 interrupted.
 """
@@ -15,15 +16,20 @@ import contextlib
 import json
 import os
 import sys
+import threading
 
 from Filing import __version__
 from Filing.cleanup import EmptyFolderFinder, JunkFinder, JUNK_KINDS, JUNK_PATTERNS
+from Filing.compare import TAG_MOVED
 from Filing.duplicates import DuplicateFinder, KEEP_CHOICES
+from Filing.errors import FilerError
 from Filing.filestatser import FileStatsCollector
 from Filing.gatherer import MediaGatherer
 from Filing.journal import JOURNAL_DIR_NAME, find_latest_journal, list_journals, load_journal, undo_moves
 from Filing import paths
 from Filing.progress import ConsoleProgress
+from Filing.scan import ScanError
+from Filing.watch import watch
 
 PLAN_LINES_SHOWN = 20
 
@@ -73,6 +79,10 @@ def _scan_parent(files=True):
                                 "(default: common media files)")
     group.add_argument("--skip", action="append", metavar="NAME",
                        help="skip folders with this exact name, or this path (repeat for more)")
+    group.add_argument("--max-depth", type=int, metavar="N",
+                       help="levels of sub-folders to go into; 0 is FOLDER only (default: all)")
+    group.add_argument("--max-files", type=int, metavar="N",
+                       help="stop with an error if more files than this match (default: no limit)")
     group.add_argument("--max-size", metavar="SIZE", help="largest size to include, e.g. 500MB")
     group.add_argument("--modified-after", metavar="DATE", help="only files modified on/after this date, e.g. 2026-01-31")
     group.add_argument("--modified-before", metavar="DATE", help="only files modified before this date")
@@ -94,6 +104,7 @@ def build_parser():
                "  filer dupes D:\\Photos --move --keep oldest\n"
                "  filer empty D:\\Photos --remove --dry-run\n"
                "  filer junk D:\\Photos --move --dry-run\n"
+               "  filer watch D:\\Work --ext .pdf,.dwg\n"
                "  filer stats D:\\Photos --exclude \"*.tmp\" --exclude \"build/\"",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -204,6 +215,23 @@ def build_parser():
     junk.add_argument("--no-journal", action="store_true", help="do not record the move (it can then not be undone)")
     junk.add_argument("--journal-dir", metavar="DIR", help=f"where to keep the undo journal (default: FOLDER/{JOURNAL_DIR_NAME})")
     junk.set_defaults(func=cmd_junk)
+
+    # ---- watch
+    watcher = commands.add_parser("watch", parents=[common, _scan_parent(files=False)], help="report changes as they happen",
+                                  description="Report new, modified, moved and deleted files in FOLDER until you press "
+                                              "Ctrl+C. All file types are watched unless you use --ext. Only reports: "
+                                              "no file is ever changed. With --json, prints one JSON object per line.")
+    watcher.add_argument("folder")
+    watcher.add_argument("--ext", action="append", metavar="EXT", help="only these extensions, e.g. --ext .pdf,.dwg")
+    watcher.add_argument("--min-size", metavar="SIZE", help="smallest size to include, e.g. 10MB")
+    watcher.add_argument("--interval", type=float, default=2.0, metavar="SECONDS",
+                         help="how often changes are collected and reported (default 2)")
+    watcher.add_argument("--full-interval", type=float, default=60.0, metavar="SECONDS",
+                         help="time between full checks (default 60); on network and removable drives, and outside "
+                              "Windows, only these find files edited in place")
+    watcher.add_argument("--poll", action="store_true",
+                         help="look at the disk repeatedly instead of using Windows' change notifications")
+    watcher.set_defaults(func=cmd_watch)
     return parser
 
 
@@ -237,7 +265,7 @@ def _ignore_options(args):
 
 def _filter_options(args):
     options = _ignore_options(args)
-    for name in ("max_size", "modified_after", "modified_before"):
+    for name in ("max_size", "modified_after", "modified_before", "max_depth", "max_files"):
         value = getattr(args, name, None)
         if value is not None:
             options[name] = value
@@ -649,6 +677,41 @@ def cmd_junk(args, progress):
     return exit_code
 
 
+def cmd_watch(args, progress):
+    options = _filter_options(args)
+    if args.min_size is not None:
+        options["min_size"] = args.min_size
+    ended = threading.Event()
+
+    def changed(result):
+        try:
+            for change in result.changes:
+                before = change.old.path if change.tag == TAG_MOVED else None
+                if args.json:
+                    print(json.dumps({"tag": change.tag, "path": change.path, "old_path": before}))
+                else:
+                    print(f"{change.tag:<9} {change.path}" + (f"  (was {before})" if before else ""))
+            sys.stdout.flush()
+        except OSError:  # nobody reads our output any more
+            ended.set()
+
+    def problem(error):
+        text = f"cannot read {error.path}: {error.message}" if isinstance(error, ScanError) else str(error)
+        print(f"filer: warning: {text}", file=sys.stderr)
+
+    with watch(args.folder, changed, interval=args.interval, full_interval=args.full_interval, on_error=problem, poll=args.poll,
+               extensions=_split_extensions(args.ext), skip_folders=(args.skip or []) + [JOURNAL_DIR_NAME],
+               **options) as watcher:
+        if not args.quiet:
+            print(f"Watching {len(watcher.snapshot)} file(s) in {args.folder}. Press Ctrl+C to stop.", file=sys.stderr, flush=True)
+        try:
+            while not ended.is_set() and not watcher.join(timeout=0.5):
+                pass
+        except KeyboardInterrupt:  # the normal way to end it
+            pass
+    return 0
+
+
 # ------------------------------------------------------------------ entry point
 
 def main(argv=None):
@@ -657,7 +720,7 @@ def main(argv=None):
     progress = _make_progress(args)
     try:
         return args.func(args, progress)
-    except CliError as e:
+    except (CliError, FilerError) as e:
         print(f"filer: error: {e}", file=sys.stderr)
         return 1
     except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError, TypeError, OSError) as e:
