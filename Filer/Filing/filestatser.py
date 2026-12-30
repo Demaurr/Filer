@@ -17,7 +17,8 @@ from Filing.filters import FileFilter
 from Filing.compare import compare_snapshots
 from Filing.ignore import load_ignore_rules
 from Filing.progress import make_reporter, STAGE_SCAN, STAGE_READ
-from Filing.scan import FileRecord, Scanner, split_skip_folders, _clean_extensions, _kind_extensions
+from Filing.scan import (FileRecord, RealFolders, Scanner, split_skip_folders, _clean_extensions, _is_junction,
+                         _kind_extensions)
 
 
 def fail(owner, message, error):
@@ -394,27 +395,36 @@ h2 {{
             that folder and everything below it.
         Matching ignores case on Windows. Empty entries are ignored.
         ignore: optional IgnoreRules; folders they ignore (judged by their path below root) are not entered.
+        A Windows junction that leads back into the tree is not followed, so no folder is yielded twice.
         """
         skip_names, skip_paths = FileStatsCollector._split_skip_folders(skip_folders)
-        stack = [root]
+
+        def skipped(path):
+            return bool(skip_paths) and os.path.normcase(os.path.abspath(path)) in skip_paths
+
+        if skipped(root):
+            return
+        places = RealFolders(root)
+        stack = [(root, "", None)]
         while stack:
-            folder = stack.pop()
-            if skip_names or skip_paths:
-                if folder != root and os.path.normcase(os.path.basename(folder)) in skip_names:
-                    continue
-                if skip_paths and os.path.normcase(os.path.abspath(folder)) in skip_paths:
-                    continue
+            folder, rel, real = stack.pop()
             yield folder
+            children = []
             try:
                 with os.scandir(folder) as it:
                     for entry in it:
                         if entry.is_dir(follow_symlinks=False):
-                            if ignore is not None and ignore.dir_ignored(
-                                    os.path.relpath(entry.path, root).replace(os.sep, "/")):
+                            child = rel + "/" + entry.name if rel else entry.name
+                            if (os.path.normcase(entry.name) in skip_names or skipped(entry.path)
+                                    or (ignore is not None and ignore.dir_ignored(child))):
                                 continue
-                            stack.append(entry.path)
+                            children.append((entry.path, child, _is_junction(entry)))
             except PermissionError:
                 pass
+            except OSError:  # e.g. a junction to a drive that is gone: reported when its files are read
+                if folder == root:
+                    raise
+            stack.extend(places.select(children, real))
 
     def _scan_tree(self):
         """

@@ -34,7 +34,7 @@ from Filing.compare import Change, TAG_DELETED, TAG_MODIFIED, TAG_MOVED, TAG_NEW
 from Filing.errors import SnapshotError
 from Filing.filters import parse_time
 from Filing.progress import make_reporter, STAGE_SCAN
-from Filing.scan import FileRecord, _make_scanner
+from Filing.scan import FileRecord, RealFolders, _make_scanner
 
 __all__ = ["TreeSnapshot", "TreeComparison", "snapshot_tree", "compare_tree", "save_snapshot", "load_snapshot"]
 
@@ -52,7 +52,8 @@ class _Folder:
     path: str
     mtime_ns: int   # date before the folder was read; None if it must be read again next time
     files: list
-    folders: list
+    folders: list   # all sub-folders, also junctions that were not followed
+    junctions: tuple = ()  # those of `folders` that are Windows junctions
 
 
 class TreeSnapshot:
@@ -160,34 +161,36 @@ def _run(root, options, old, quick, detect_moves, progress, reread=()):
     report = make_reporter(progress)
     changes, created, read, skipped, found = [], [], 0, 0, 0
 
-    stack = [] if scanner._skipped_path(root) else [(root, "", 0)]
+    places = RealFolders(root)
+    stack = [] if scanner._skipped_path(root) else [(root, "", None, 0)]
     while stack:
-        path, rel, depth = stack.pop()
+        path, rel, real, depth = stack.pop()
         key = _key(path)
         before = known.get(key)
         date = _folder_date(path, time.time_ns())
         if quick and key not in reread and before is not None and date is not None and date == before.mtime_ns:
             skipped += 1
-            new._folders[key] = before
-            folders = before.folders
+            new._folders[key] = folder = before
             found += len(before.files)
         else:
             read += 1
-            listing, _ = scanner.read_folder(path, rel)
+            listing, children = scanner.read_folder(path, rel)
+            junctions = [child for child, _, junction in children if junction]
             if listing.errors:
                 new.errors.extend(listing.errors)
                 date = None
                 if before is not None:
-                    _keep_unreadable(listing, before)
+                    kept = _keep_unreadable(listing, before)
+                    junctions.extend(p for p in before.junctions if p in kept)
             folders = listing.folders if depth != scanner.max_depth else []
             found += len(listing.files)
-            new._folders[key] = _Folder(path, date, listing.files, folders)
+            new._folders[key] = folder = _Folder(path, date, listing.files, folders, tuple(junctions) if folders else ())
             if old is not None:
                 _compare_files(before.files if before is not None else (), listing.files, changes, created)
         scanner.check_count(found)
-        for child in folders:
-            name = os.path.basename(child)
-            stack.append((child, rel + "/" + name if rel else name, depth + 1))
+        prefix = rel + "/" if rel else ""
+        chosen = places.select([(p, prefix + os.path.basename(p), p in folder.junctions) for p in folder.folders], real)
+        stack.extend((*child, depth + 1) for child in chosen)
         report(STAGE_SCAN, read + skipped, None)
     report(STAGE_SCAN, read + skipped, read + skipped)
 
@@ -197,14 +200,17 @@ def _run(root, options, old, quick, detect_moves, progress, reread=()):
 
 
 def _keep_unreadable(listing, before):
-    """Put back what was known about entries that could not be read, so they do not look deleted."""
+    """Put back what was known about entries that could not be read, so they do not look deleted.
+    Returns the sub-folders put back."""
     failed = {_key(error.path) for error in listing.errors}
     everything = _key(listing.path) in failed
     seen = {_key(record.path) for record in listing.files}
     listing.files.extend(r for r in before.files
                          if _key(r.path) not in seen and (everything or _key(r.path) in failed))
     seen = {_key(path) for path in listing.folders}
-    listing.folders.extend(p for p in before.folders if _key(p) not in seen and (everything or _key(p) in failed))
+    kept = [p for p in before.folders if _key(p) not in seen and (everything or _key(p) in failed)]
+    listing.folders.extend(kept)
+    return kept
 
 
 def _compare_files(old_files, new_files, changes, created):
@@ -290,7 +296,9 @@ def save_snapshot(snapshot, path):
         "rules": list(snapshot._rules),
         "folders": [[_below(folder.path, snapshot.root), folder.mtime_ns,
                      [[r.name, r.size, r.mtime_ns, r.created_ns] for r in folder.files],
-                     [os.path.basename(p) for p in folder.folders]] for folder in snapshot._folders.values()],
+                     [os.path.basename(p) for p in folder.folders],
+                     *([[os.path.basename(p) for p in folder.junctions]] if folder.junctions else [])]
+                    for folder in snapshot._folders.values()],
     }
     path = os.path.abspath(path)
     handle, temporary = tempfile.mkstemp(prefix=".filer_", suffix=".tmp", dir=os.path.dirname(path))
@@ -330,13 +338,14 @@ def load_snapshot(path):
             raise ValueError("invalid root")
         snapshot = TreeSnapshot(root, {str(name): _unplain(value) for name, value in data["options"].items()})
         snapshot._rules = tuple(data["rules"])
-        for relative, mtime_ns, files, folders in data["folders"]:
+        for relative, mtime_ns, files, folders, *more in data["folders"]:
             parts = [_name(part) for part in relative.split("/")] if relative else []
             folder = os.path.join(root, *parts)
             records = [FileRecord(folder, _name(name), _whole(size), _whole(modified), _whole(created))
                        for name, size, modified, created in files]
             snapshot._folders[_key(folder)] = _Folder(folder, None if mtime_ns is None else _whole(mtime_ns), records,
-                                                      [os.path.join(folder, _name(name)) for name in folders])
+                                                      [os.path.join(folder, _name(name)) for name in folders],
+                                                      tuple(os.path.join(folder, _name(n)) for n in (more[0] if more else ())))
     except (KeyError, TypeError, ValueError, AttributeError, re.error) as e:
         raise SnapshotError(f"{path} is damaged: {e}") from None
     return snapshot

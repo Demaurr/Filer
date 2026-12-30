@@ -12,6 +12,7 @@ The scan core: read a folder tree as compact file records, folder by folder.
 
     groups = files_by_kind(r"D:\\Work")                          # every file, sorted by kind in one walk
 
+Every real folder is read once: a Windows junction that leads back into the scanned folder is not followed.
 Nothing here prints. What could not be read is returned as ScanError objects, so a folder that was
 unreadable for a moment is never mistaken for an empty one. All files are included unless you ask for
 some (FileStatsCollector, in contrast, looks at media files by default).
@@ -221,6 +222,88 @@ def _created_ns(info):
     return info.st_ctime_ns if birth is None else round(birth * 1e9)
 
 
+_JUNCTION_TAG = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _is_junction(entry):
+    """A Windows junction. is_dir(follow_symlinks=False) says True for it, although it leads somewhere else."""
+    if os.name != "nt":
+        return False
+    check = getattr(entry, "is_junction", None)  # Python 3.12+
+    if check is not None:
+        return check()
+    return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == _JUNCTION_TAG
+
+
+def _real_key(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+class RealFolders:
+    """
+    Makes one scan visit every real folder once, although Windows junctions can give a folder several paths.
+
+    A junction is followed only if it leads to a place this scan does not reach otherwise. One that leads back
+    into the scanned tree is left out: its files are found under their own path. (Symbolic links to folders are
+    never followed.) Without junctions this costs no disk access.
+    """
+
+    def __init__(self, root):
+        self._root = root
+        self._covered = None  # keys of the real folders whose whole tree belongs to the scan: root, junction targets
+
+    def _start(self):
+        if self._covered is None:
+            self._real_root = os.path.realpath(self._root)
+            self._covered = {_real_key(self._real_root)}
+
+    def _is_covered(self, key):
+        return any(key == top or key.startswith(top.rstrip(os.sep) + os.sep) for top in self._covered)
+
+    def select(self, children, real=None):
+        """
+        children: [(path, rel, whether it is a junction)] of one folder.
+        real: the folder's real path if it was reached through a junction, else None.
+        Returns [(path, rel, real)] of the children to visit.
+        """
+        chosen = []
+        for path, rel, junction in children:
+            if junction:
+                self._start()
+                target = os.path.realpath(path)
+                key = _real_key(target)
+                parent = real if real is not None else os.path.join(self._real_root, os.path.dirname(rel))
+                # A junction that cannot be resolved keeps its own path: visit it, so that the problem is reported
+                if key != _real_key(os.path.join(parent, os.path.basename(path))) and self._is_covered(key):
+                    continue
+                self._covered.add(key)
+                chosen.append((path, rel, target))
+            elif real is None:
+                chosen.append((path, rel, None))
+            else:
+                target = os.path.join(real, os.path.basename(path))
+                if _real_key(target) not in self._covered:  # e.g. a junction led to the parent of the scanned folder
+                    chosen.append((path, rel, target))
+        return chosen
+
+    def enter(self, rel):
+        """Go straight to the folder `rel` below root. Returns its real path if a junction is on the way, else None."""
+        if os.name != "nt" or not rel:
+            return None
+        self._start()
+        path, real, linked = self._root, self._real_root, False
+        if _real_key(os.path.realpath(os.path.join(path, rel))) == _real_key(os.path.join(real, rel)):
+            return None
+        for name in rel.split("/"):
+            path = os.path.join(path, name)
+            target = os.path.realpath(path)
+            if _real_key(target) != _real_key(os.path.join(real, name)):
+                self._covered.add(_real_key(target))
+                linked = True
+            real = target
+        return real if linked else None
+
+
 class Scanner:
     """The engine behind every scan. extensions=None means all files."""
 
@@ -244,7 +327,8 @@ class Scanner:
     def read_folder(self, folder, rel=""):
         """
         List one folder. rel: its path below the scanned root with / separators (used by ignore rules).
-        Returns (FolderListing, [(sub-folder, its rel)]).
+        Returns (FolderListing, [(sub-folder, its rel, whether it is a junction)]). All sub-folders are in it;
+        RealFolders decides which of them a scan visits.
         """
         extensions, rules, file_filter = self.extensions, self.rules, self.file_filter
         skip_names, skip_paths, created_ns = self.skip_names, self.skip_paths, self.created_ns
@@ -256,16 +340,14 @@ class Scanner:
                     try:
                         name = entry.name
                         if entry.is_dir(follow_symlinks=False):
-                            child = ""
-                            if rules is not None:
-                                child = rel + "/" + name if rel else name
-                                if rules.dir_ignored(child):
-                                    continue
+                            child = rel + "/" + name if rel else name
+                            if rules is not None and rules.dir_ignored(child):
+                                continue
                             if skip_names and os.path.normcase(name) in skip_names:
                                 continue
                             if skip_paths and self._skipped_path(entry.path):
                                 continue
-                            children.append((entry.path, child))
+                            children.append((entry.path, child, _is_junction(entry)))
                         elif entry.is_file():
                             if extensions is not None and not name.lower().endswith(extensions):
                                 continue
@@ -281,22 +363,25 @@ class Scanner:
                         listing.errors.append(ScanError._of(folder, entry.path, e))
         except Exception as e:
             listing.errors.append(ScanError._of(folder, folder, e))
-        listing.folders = [path for path, _ in children]
+        listing.folders = [path for path, _, _ in children]
         return listing, children
 
     def walk(self, root):
         """Yield a FolderListing for root and every folder below it. A folder is read when it is its turn."""
         if self._skipped_path(root):
             return
-        stack = [(root, "", 0)]
+        places = RealFolders(root)
+        stack = [(root, "", None, 0)]
         found = 0
         while stack:
-            path, rel, depth = stack.pop()
+            path, rel, real, depth = stack.pop()
             listing, children = self.read_folder(path, rel)
             if depth == self.max_depth:
                 listing.folders = []  # the scan does not go into them
             else:
-                stack.extend((child, child_rel, depth + 1) for child, child_rel in children)
+                chosen = places.select(children, real)
+                listing.folders = [child for child, _, _ in chosen]
+                stack.extend((*child, depth + 1) for child in chosen)
             found += len(listing.files)
             self.check_count(found)
             yield listing
@@ -420,7 +505,10 @@ def list_folder(path, *, root=None, extensions=None, kinds=None, skip_folders=No
         except OSError as e:
             return FolderListing(path, errors=[ScanError._of(path, path, e)])
     scanner = _make_scanner(base, extensions, kinds, skip_folders, exclude, ignore_file, filters)
-    return scanner.read_folder(path, rel)[0]
+    listing, children = scanner.read_folder(path, rel)
+    places = RealFolders(base)
+    listing.folders = [child for child, _, _ in places.select(children, places.enter(rel))]
+    return listing
 
 
 def files_by_kind(root, kinds=None, *, on_error=None, **options):
