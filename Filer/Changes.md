@@ -1,7 +1,7 @@
 # Changes
 All the Noteable changes will be stated here.
 
-## Version 1.8.0 - unreleased
+## Version 1.8.0 - 2026-12-31
 
 ### Added
 - **Exact file records:** `FileRecord` holds size and times as numbers (`size`, `mtime_ns`, `created_ns`) and makes formatted text only on request. `FileStatsCollector.records` gives them for a finished scan. They can be read like the older dictionaries.
@@ -20,7 +20,6 @@ All the Noteable changes will be stated here.
 
 ### Changed
 - Scans of 100,000 files are about a third faster and hold 2.4 times less memory; `file_stats` is made when first read, with the same content as before.
-
 - The kind `Images` (`kinds=`, `files_by_kind`, `FileRecord.kind`, all new in 1.8.0) includes `.jfif`, `.avif` and `.apng`. The `{type}` folders of `filer move` still put these in `Other`, as in 1.7.
 
 ### Deprecated
@@ -31,6 +30,9 @@ All the Noteable changes will be stated here.
 - **Windows junctions:** every real folder is scanned once. A junction leading back to a parent folder made Filer report one file up to 64 times, or stopped the whole scan. Junctions to other places are still followed, as before.
 - A junction whose target is gone no longer stops a scan by a subclass that overrides `process_files`.
 - One unreadable file no longer hides the other files in its folder.
+
+### Documentation
+- `documentation.md` is now in `Filer/docs/`.
 
 ## Version 1.7.1 - 2026-12-30
 
