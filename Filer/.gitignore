@@ -6,4 +6,6 @@ testing.py
 Filer.egg-info/*
 dist/*
 build/*
-ROADMAP.md
+docs/ROADMAP.md
+# performance reports, one per version: docs/Performance-<version>.md
+docs/Performance-*.md

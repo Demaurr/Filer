@@ -35,7 +35,7 @@ Filer is a Python package for scanning folders, reporting on the files in them, 
 
 ## Installation
 
-Install from the folder that contains `pyproject.toml` (see [documentation](Filer/documentation.md) for details). This also installs the `filer` command:
+Install from the folder that contains `pyproject.toml` (see [documentation](Filer/docs/documentation.md) for details). This also installs the `filer` command:
 
 ```
 cd Filer
@@ -57,7 +57,7 @@ filer junk D:\Photos                                     # report junk files; ad
 filer watch D:\Work --ext .pdf,.dwg                      # report changes until Ctrl+C
 ```
 
-Every command shows progress, can print JSON (`--json`), and never moves or removes anything without asking (or `--yes`). See the [documentation](Filer/documentation.md) for all options.
+Every command shows progress, can print JSON (`--json`), and never moves or removes anything without asking (or `--yes`). See the [documentation](Filer/docs/documentation.md) for all options.
 
 ### Gather files, with a preview and an undo
 
@@ -104,7 +104,7 @@ finder.move_duplicates(dry_run=True)   # preview
 finder.move_duplicates()               # extra copies go to D:\Photos\Duplicates (undoable)
 ```
 
-More options (filters, organise patterns, conflict handling, skip rules, running the tests) are in the [documentation](Filer/documentation.md). Changes between versions are listed in [Changes.md](Filer/Changes.md).
+More options (filters, organise patterns, conflict handling, skip rules, running the tests) are in the [documentation](Filer/docs/documentation.md). Changes between versions are listed in [Changes.md](Filer/Changes.md).
 
 ## Contributing
 
