@@ -49,8 +49,9 @@ class Base(unittest.TestCase):
 
 class TestChanges(Base):
     def build(self):
-        for rel in ("a.txt", "s/b.txt", "s/t/c.txt", "u/d.txt"):
-            self.write(rel, rel.encode())
+        # all sizes differ: files alike in size and times (made in one tick of the clock) cannot be told apart
+        for n, rel in enumerate(("a.txt", "s/b.txt", "s/t/c.txt", "u/d.txt")):
+            self.write(rel, b"x" * (20 + n))
         self.settle()
         return snapshot_tree(self.root)
 
