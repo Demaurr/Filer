@@ -276,10 +276,11 @@ class TestNotifications(TestWatch):
         self.assertLess(results[0].folders_read, 4)
 
     def test_folder_with_contents_moved_in_and_replaced(self):
-        for place in ("one", "two"):
+        # different sizes: files alike in size and times (both made in one tick of the clock) count as one moved file
+        for place, size in (("one", 10), ("two", 20)):
             os.makedirs(os.path.join(self.tmp, place, "deep"))
             with open(os.path.join(self.tmp, place, "deep", place + ".txt"), "w") as f:
-                f.write(place)
+                f.write("x" * size)
         self.watch()
         inside = os.path.join(self.root, "in")
         os.rename(os.path.join(self.tmp, "one"), inside)
