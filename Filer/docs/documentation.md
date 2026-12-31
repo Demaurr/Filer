@@ -540,7 +540,7 @@ with watch(r"D:\Work", changed, extensions=[".pdf", ".dwg"], on_error=print) as 
 ```
 
 - **Local Windows drives:** Windows reports what changed, and Filer reads only those folders, every `interval` seconds (2). An idle watch costs almost nothing. The full check every `full_interval` seconds (60) is a safety net; a larger value saves its work.
-- **Network and removable drives, Linux and macOS:** Filer makes a quick check every `interval` seconds and a full check every `full_interval` seconds. Files edited in place are found by the full check, or sooner in a folder where something just changed.
+- **Network and removable drives, Linux and macOS:** (removable includes every USB disk, so that it can still be ejected) Filer makes a quick check every `interval` seconds and a full check every `full_interval` seconds. Files edited in place are found by the full check, or sooner in a folder where something just changed.
 - `watcher.notified` tells which of the two is in use, and `poll=True` always uses the second. While Windows reports changes, the folders above the watched one cannot be renamed and its drive cannot be ejected; `stop()` ends that.
 - The callback runs in a background thread. An app with a window must hand the result over to its main thread.
 - `snapshot=load_snapshot("state.json")` continues from an earlier run and first reports what changed since. Save `watcher.snapshot` after `stop()`.
