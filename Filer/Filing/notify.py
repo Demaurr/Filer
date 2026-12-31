@@ -42,25 +42,54 @@ if os.name == "nt":
     _volume_of = _function("GetVolumePathNameW", wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
     _drive_type = _function("GetDriveTypeW", wintypes.UINT, wintypes.LPCWSTR)
 
+    _volume_name = _function("GetVolumeNameForVolumeMountPointW", wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPWSTR,
+                             wintypes.DWORD)
+    _device_control = _function("DeviceIoControl", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                wintypes.LPVOID)
+
     _INVALID_HANDLE = wintypes.HANDLE(-1).value
     _LIST_DIRECTORY, _SHARE_ALL, _OPEN_EXISTING = 0x1, 0x7, 3
     _BACKUP_SEMANTICS, _OVERLAPPED_IO = 0x02000000, 0x40000000
     _WANTED = 0x1 | 0x2 | 0x8 | 0x10 | 0x40  # file name, folder name, size, last write, creation
     _LOCAL_DRIVES = (3, 6)  # fixed, RAM disk
+    _QUERY_PROPERTY, _BUS_TYPE, _USB = 0x2D1400, slice(28, 32), 7  # in the answer, a STORAGE_DEVICE_DESCRIPTOR
     _INCOMPLETE, _ABORTED, _TOO_MANY = 996, 995, 1022
     _BUFFER_SIZE = 512 * 1024
+
+    def _on_usb(volume):
+        """
+        True if the volume ('H:\\', or a folder where a drive is mounted) is connected by USB: Windows calls USB
+        hard disks fixed drives. Asks the device only, reads no files, and needs no administrator rights.
+        """
+        name = ctypes.create_unicode_buffer(64)  # \\?\Volume{...}\
+        if not _volume_name(volume, name, len(name)):
+            return False
+        handle = _create_file(name.value.rstrip("\\"), 0, _SHARE_ALL, None, _OPEN_EXISTING, 0, None)
+        if handle == _INVALID_HANDLE:
+            return False
+        try:
+            query, answer, size = (wintypes.DWORD * 3)(), ctypes.create_string_buffer(1024), wintypes.DWORD()
+            if not _device_control(handle, _QUERY_PROPERTY, query, ctypes.sizeof(query), answer, len(answer),
+                                   ctypes.byref(size), None):
+                return False
+            return size.value >= _BUS_TYPE.stop and int.from_bytes(answer.raw[_BUS_TYPE], "little") == _USB
+        finally:
+            _close_handle(handle)
 
 
 def can_notify(path):
     """
     True if Windows reports changes below path reliably: on a local drive that is not removable. Network drives
-    may leave changes out, and watching a USB stick this way would keep it from being ejected.
+    may leave changes out, and watching a USB drive this way would keep it from being ejected.
     """
     if os.name != "nt":
         return False
     path = os.path.realpath(path)
     volume = ctypes.create_unicode_buffer(len(path) + 2)
-    return bool(_volume_of(path, volume, len(volume))) and _drive_type(volume.value) in _LOCAL_DRIVES
+    if not _volume_of(path, volume, len(volume)) or _drive_type(volume.value) not in _LOCAL_DRIVES:
+        return False
+    return not _on_usb(volume.value)
 
 
 class FolderEvents:

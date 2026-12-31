@@ -15,6 +15,7 @@ from datetime import datetime
 from unittest import mock
 
 from Filing.cli import main
+from Filing import notify
 from Filing.notify import FolderEvents, can_notify
 from Filing.watch import Watcher
 from Filing import SnapshotError, compare_tree, load_snapshot, save_snapshot, snapshot_tree, watch
@@ -342,6 +343,19 @@ class TestNotifications(TestWatch):
         self.watch().stop()
         os.rename(self.tmp, self.tmp + "x")  # Windows refuses while anything below is open
         os.rename(self.tmp + "x", self.tmp)
+
+    def test_usb_disks_are_checked_so_that_they_can_be_ejected(self):
+        self.assertFalse(notify._on_usb("no such drive"))
+
+        def usb(handle, code, query, length, answer, size, returned, overlapped):  # what Windows says of a USB disk
+            answer[28:32] = (7).to_bytes(4, "little")
+            returned._obj.value = 40
+            return True
+        with mock.patch.object(notify, "_device_control", usb):
+            self.assertFalse(can_notify(self.root))
+            self.assertFalse(self.watch().notified)
+        with mock.patch.object(notify, "_device_control", return_value=False):  # a drive that does not answer
+            self.assertTrue(can_notify(self.root))
 
     def test_drives_without_notifications_are_checked(self):
         with mock.patch.object(WATCH, "can_notify", return_value=False):
